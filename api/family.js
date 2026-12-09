@@ -1,0 +1,88 @@
+const crypto=require('node:crypto')
+const hash=x=>crypto.createHash('sha256').update(x).digest('hex')
+const fail=m=>{throw new Error(m)}
+const id=x=>Number.isSafeInteger(+x)&&+x>0?+x:fail('Invalid record')
+const env=process.env
+async function db(path,method='GET',body){
+ const key=env.SUPABASE_SERVICE_ROLE_KEY
+ const r=await fetch(env.SUPABASE_URL+'/rest/v1/'+path,{method,headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json',Prefer:'return=representation'},body:JSON.stringify(body)})
+ if(!r.ok)fail('Database request failed. Check migration and connection.')
+ return r.json()
+}
+const end=l=>Date.parse(l.date+'T'+(l.end_time||l.time)+'+07:00')+(l.end_time?0:5400000)
+module.exports=async(req,res)=>{
+ res.setHeader('Cache-Control','private, no-store')
+ if(req.method==='GET')return res.json({liffId:env.LIFF_ID})
+ if(req.method!=='POST')return res.status(405).end()
+ try{
+ const b=req.body||{},a=b.action,now=Date.now(),iso=new Date(now).toISOString()
+ const token=req.headers.authorization||''
+ if(['invite','revoke','upload','remove','photos'].includes(a)){
+ const u=await fetch(env.SUPABASE_URL+'/auth/v1/user',{headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,Authorization:token}})
+ if(!u.ok)fail('Sign in to Arcko again.')
+ const user=await u.json(),[p]=await db('profiles?select=id,role,branch_id&id=eq.'+encodeURIComponent(user.id))
+ if(!p||!['owner','admin','manager','teacher'].includes(p.role))fail('Staff only')
+ const branch=r=>r&&(p.role==='owner'||p.branch_id===r.branch_id)
+ if(['invite','revoke'].includes(a)){
+ const sid=id(b.student),[s]=await db('students?select=id,branch_id&id=eq.'+sid)
+ if(!branch(s)||p.role==='teacher')fail('Admin access required')
+ const q='family_links?student_id=eq.'+sid
+ await db(q+(a==='invite'?'&line_id=is.null':''),'DELETE')
+ if(a==='revoke')return res.json({ok:true})
+ const code=crypto.randomBytes(12).toString('hex')
+ await db('family_links','POST',{student_id:sid,code_hash:hash(code),valid_until:new Date(now+86400000)})
+ return res.json({code})
+ }
+ const lid=id(b.lesson),[l]=await db('lessons?select=id,date,time,end_time,branch_id,teacher_id&id=eq.'+lid)
+ if(!branch(l)||(p.role==='teacher'&&l.teacher_id!==p.id))fail('Not assigned to this lesson')
+ const q='family_images?lesson_id=eq.'+lid
+ if(a==='photos')return res.json(await db(q+'&select=id,audience,expires&expires=gt.'+iso))
+ if(a==='remove'){await db(q+'&id=eq.'+encodeURIComponent(b.photo),'DELETE');return res.json({ok:true})}
+ const expiry=end(l)+72*3600000
+ if(!Number.isFinite(expiry)||expiry<=now+60000||now<Date.parse(l.date+'T'+l.time+'+07:00'))fail('Upload during or within 3 days of class.')
+ const present=await db('attendance?select=student_id&status=eq.Present&lesson_id=eq.'+lid)
+ const audience=b.students.map(id)
+ if(!audience.length||!audience.every(x=>present.some(y=>y.student_id===x)))fail('Save attendance as Present first.')
+ if(!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(b.image)||b.image.length>1500000)fail('Choose a smaller JPEG.')
+ await db('family_images?select=id','POST',{lesson_id:lid,audience,expires:new Date(expiry),image:b.image})
+ return res.json({ok:true})
+ }
+ let line=null,links
+ const code=String(b.code||'').trim().toLowerCase()
+ if(b.token){
+ const r=await fetch('https://api.line.me/oauth2/v2.1/verify',{method:'POST',body:new URLSearchParams({id_token:b.token,client_id:env.LINE_CHANNEL_ID})})
+ const v=await r.json()
+ if(!r.ok||!v.sub||v.aud!==env.LINE_CHANNEL_ID)fail('Reopen this page from LINE.')
+ line=hash(v.sub)
+ }
+ if(code){
+ if(!/^[a-f0-9]{24}$/.test(code))fail('Check your invitation code.')
+ const session=crypto.randomBytes(32).toString('hex')
+ links=await db('family_links?line_id=is.null&code_hash=eq.'+hash(code)+'&valid_until=gt.'+iso,'PATCH',line?{line_id:line,code_hash:null,valid_until:null}:{code_hash:hash(session),valid_until:new Date(now+1800000)})
+ if(!links.length)fail('Code expired or used. Ask Arcko for a new one.')
+ if(!line)return res.json({session})
+ }
+ if(line)links=await db('family_links?line_id=eq.'+line)
+ else if(/^[a-f0-9]{64}$/.test(b.session||''))links=await db('family_links?code_hash=eq.'+hash(b.session)+'&valid_until=gt.'+iso)
+ if(!links?.length)return res.json({children:[]})
+ const ids=links.map(x=>id(x.student_id))
+ const children=await db('students?select=id,name,total,sessions_used,coins&status=eq.Active&id=in.('+ids.join(',')+')')
+ const sid=b.student?id(b.student):children[0]?.id
+ if(!children.some(s=>s.id===sid))return res.json({children:[]})
+ const rows=await db('attendance?select=lesson_id&status=eq.Present&student_id=eq.'+sid)
+ const lessonIds=[...new Set(rows.map(r=>id(r.lesson_id)))]
+ const att=[]
+ for(let i=0;i<lessonIds.length;i+=80){
+ const lessons=await db('lessons?select=id,date,subject,time&id=in.('+lessonIds.slice(i,i+80).join(',')+')')
+ for(const lesson of lessons)att.push({lesson_id:lesson.id,lessons:lesson})
+ }
+ const photos=await db('family_images?select=id,lesson_id,expires&expires=gt.'+iso+'&audience=cs.{'+sid+'}')
+ const allowed=photos.filter(x=>att.some(y=>y.lesson_id===x.lesson_id))
+ if(b.photo){
+ if(!allowed.some(x=>x.id===b.photo))fail('Photo unavailable')
+ const [pic]=await db('family_images?select=image&id=eq.'+encodeURIComponent(b.photo)+'&expires=gt.'+new Date().toISOString())
+ return res.json({image:pic?.image})
+ }
+ return res.json({children,sid,att,photos:allowed})
+ }catch(e){res.status(400).json({error:e.message?.length<100?e.message:'Unable to complete request.'})}
+}
