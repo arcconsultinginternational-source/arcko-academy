@@ -9,9 +9,9 @@ async function call(body){
 const base=profile
 profile=function(){return base()+(['owner','manager','admin'].includes(me.role)?'<section class="card pad"><h3>Parent access</h3><button onclick="inviteFamily()">Create invitation</button> <button onclick="inviteFamily(true)">Revoke all access</button></section>':'')}
 window.inviteFamily=async revoke=>{
- try{if(!confirm(revoke?'Remove every parent link and code for this child?':'Create a code for this child’s verified guardian? This replaces unused codes and temporary access.'))return
+ try{if(!confirm(revoke?'Remove every parent link and code for this child?':'Create a code for this child’s verified guardian? This replaces unused codes only. Linked LINE accounts keep access.'))return
  const d=await call({action:revoke?'revoke':'invite',student:selected})
- if(d.code)prompt('Send privately to the verified guardian. Valid once for 24 hours.',d.code);else toast('Access revoked')
+ if(d.code)prompt('Send privately to the verified guardian. Redeem once within 24 hours. Access continues until revoked.',d.code);else toast('Access revoked')
  }catch(e){alert(e.message)}
 }
 const detail=lessonDetail

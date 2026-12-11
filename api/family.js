@@ -94,15 +94,13 @@ module.exports=async(req,res)=>{
  if(!r.ok||!v.sub||v.aud!==env.LINE_CHANNEL_ID)fail('Reopen this page from LINE.')
  line=hash(v.sub)
  }
+ if(!line)fail('Please sign in with LINE to open Student Club.')
  if(code){
  if(!/^[a-f0-9]{24}$/.test(code))fail('Check your invitation code.')
- const session=crypto.randomBytes(32).toString('hex')
- links=await db('family_links?line_id=is.null&code_hash=eq.'+hash(code)+'&valid_until=gt.'+iso,'PATCH',line?{line_id:line,code_hash:null,valid_until:null}:{code_hash:hash(session),valid_until:new Date(now+1800000)})
+ links=await db('family_links?line_id=is.null&code_hash=eq.'+hash(code)+'&valid_until=gt.'+iso,'PATCH',{line_id:line,code_hash:null,valid_until:null})
  if(!links.length)fail('Code expired or used. Ask Arcko for a new one.')
- if(!line)return res.json({session})
  }
- if(line)links=await db('family_links?line_id=eq.'+line)
- else if(/^[a-f0-9]{64}$/.test(b.session||''))links=await db('family_links?code_hash=eq.'+hash(b.session)+'&valid_until=gt.'+iso)
+ links=await db('family_links?line_id=eq.'+line)
  if(!links?.length)return res.json({children:[]})
  const ids=links.map(x=>id(x.student_id))
  const children=await db('students?select=id,name,total,sessions_used,coins&status=eq.Active&id=in.('+ids.join(',')+')')
