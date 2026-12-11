@@ -9,6 +9,44 @@ async function db(path,method='GET',body){
  if(!r.ok)fail('Database request failed. Check migration and connection.')
  return r.json()
 }
+async function storage(method,name,body){
+ if(name&&!/^[a-f0-9-]{36}\.jpg$/.test(name))fail('Invalid photo')
+ const key=env.SUPABASE_SERVICE_ROLE_KEY
+ const r=await fetch(env.SUPABASE_URL+'/storage/v1/object/arcko-family'+(name?'/'+name:''),{
+ method,headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':name?'image/jpeg':'application/json','cache-control':'0'},body})
+ if(!r.ok)fail('Photo storage unavailable')
+ if(method==='GET')return 'data:image/jpeg;base64,'+Buffer.from(await r.arrayBuffer()).toString('base64')
+}
+async function storePhoto(row,url){
+ const name=crypto.randomUUID()+'.jpg'
+ const data=Buffer.from(url.slice(23),'base64')
+ if(!data.length||(!row.id&&data.length>300000))fail('Choose a smaller JPEG.')
+ await db('gallery_gc','POST',{name,due:new Date(Date.now()+600000)})
+ await storage('POST',name,data)
+ if(row.id){
+ const saved=await db('family_images?id=eq.'+row.id+'&image=not.is.null&select=id','PATCH',{image:null,object_name:name})
+ if(!saved.length)return
+ }else await db('family_images?select=id','POST',{...row,object_name:name})
+ await db('gallery_gc?name=eq.'+name+'&due=gt.'+new Date().toISOString(),'DELETE').catch(()=>{})
+}
+async function clean(secret){
+ if(!/^[a-f0-9-]{36}$/.test(secret||''))fail('Denied')
+ const [worker]=await db('gallery_worker?select=secret&id=eq.1')
+ if(worker?.secret!==secret)fail('Denied')
+ const pending=await db('gallery_gc?select=name&due=lte.'+new Date().toISOString()+'&order=due&limit=100')
+ if(pending.length){
+ const names=pending.map(x=>x.name)
+ if(!names.every(n=>/^[a-f0-9-]{36}\.jpg$/.test(n)))fail('Invalid path')
+ const live=await db('family_images?select=object_name&object_name=in.('+names.join(',')+')')
+ const prefixes=names.filter(n=>!live.some(x=>x.object_name===n))
+ if(prefixes.length){
+ await storage('DELETE','',JSON.stringify({prefixes}))
+ await db('gallery_gc?name=in.('+prefixes.join(',')+')','DELETE')
+ }
+ }
+ const old=await db('family_images?select=id,image&image=not.is.null&expires=gt.'+new Date().toISOString()+'&limit=3')
+ for(const row of old)await storePhoto(row,row.image)
+}
 const end=l=>Date.parse(l.date+'T'+(l.end_time||l.time)+'+07:00')+(l.end_time?0:5400000)
 module.exports=async(req,res)=>{
  res.setHeader('Cache-Control','private, no-store')
@@ -16,6 +54,7 @@ module.exports=async(req,res)=>{
  if(req.method!=='POST')return res.status(405).end()
  try{
  const b=req.body||{},a=b.action,now=Date.now(),iso=new Date(now).toISOString()
+ if(a==='cleanup'){await clean(req.headers['x-gallery-worker']);return res.json({ok:true})}
  const token=req.headers.authorization||''
  if(['invite','revoke','upload','remove','photos'].includes(a)){
  const u=await fetch(env.SUPABASE_URL+'/auth/v1/user',{headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,Authorization:token}})
@@ -44,7 +83,7 @@ module.exports=async(req,res)=>{
  const audience=b.students.map(id)
  if(!audience.length||!audience.every(x=>present.some(y=>y.student_id===x)))fail('Save attendance as Present first.')
  if(!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(b.image)||b.image.length>1500000)fail('Choose a smaller JPEG.')
- await db('family_images?select=id','POST',{lesson_id:lid,audience,expires:new Date(expiry),image:b.image})
+ await storePhoto({lesson_id:lid,audience,expires:new Date(expiry)},b.image)
  return res.json({ok:true})
  }
  let line=null,links
@@ -76,12 +115,16 @@ module.exports=async(req,res)=>{
  const lessons=await db('lessons?select=id,date,subject,time&id=in.('+lessonIds.slice(i,i+80).join(',')+')')
  for(const lesson of lessons)att.push({lesson_id:lesson.id,lessons:lesson})
  }
+ if(!b.gallery&&!b.photo)return res.json({children,sid,att,photos:[]})
  const photos=await db('family_images?select=id,lesson_id,expires&expires=gt.'+iso+'&audience=cs.{'+sid+'}')
  const allowed=photos.filter(x=>att.some(y=>y.lesson_id===x.lesson_id))
  if(b.photo){
  if(!allowed.some(x=>x.id===b.photo))fail('Photo unavailable')
- const [pic]=await db('family_images?select=image&id=eq.'+encodeURIComponent(b.photo)+'&expires=gt.'+new Date().toISOString())
- return res.json({image:pic?.image})
+ const [pic]=await db('family_images?select=image,object_name,expires&id=eq.'+encodeURIComponent(b.photo)+'&expires=gt.'+new Date().toISOString())
+ if(!pic)fail('Photo unavailable')
+ const image=pic.object_name?await storage('GET',pic.object_name):pic.image
+ if(Date.parse(pic.expires)<=Date.now())fail('Photo expired')
+ return res.json({image})
  }
  return res.json({children,sid,att,photos:allowed})
  }catch(e){res.status(400).json({error:e.message?.length<100?e.message:'Unable to complete request.'})}

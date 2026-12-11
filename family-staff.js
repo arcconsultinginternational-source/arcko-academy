@@ -30,8 +30,25 @@ lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  const students=[...box.querySelectorAll(':checked')].map(x=>+x.value),input=box.querySelector('[type=file]')
  if(!students.length||!input.files.length){status.textContent='Select present students and photos.';return}
  button.disabled=true;let n=0
- try{for(const f of input.files){const img=await createImageBitmap(f),c=document.createElement('canvas'),k=Math.min(1,1280/Math.max(img.width,img.height));c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);img.close()
- await call({action:'upload',students,lesson:id,image:c.toDataURL('image/jpeg',.78)});n++;status.textContent=n+' published'}
+ try{for(const f of input.files){const img=await createImageBitmap(f),c=document.createElement('canvas')
+ let image
+ try{
+ for(let edge=1800;edge>=300&&!image;edge=Math.floor(edge*.78)){
+ const k=Math.min(1,edge/Math.max(img.width,img.height))
+ c.width=Math.max(1,Math.round(img.width*k));c.height=Math.max(1,Math.round(img.height*k))
+ c.getContext('2d').drawImage(img,0,0,c.width,c.height)
+ let low=.5,high=.94
+ for(let i=0;i<7;i++){
+ const q=i?(low+high)/2:high
+ const jpeg=c.toDataURL('image/jpeg',q)
+ const size=(jpeg.length-23)*.75
+ if(size>300000)high=q
+ else{image=jpeg;low=q;if(size>=200000||!i)break}
+ }
+ }
+ }finally{img.close()}
+ if(!image)throw Error('Unable to compress photo.')
+ await call({action:'upload',students,lesson:id,image});n++;status.textContent=n+' published'}
  input.value=''}catch(e){status.textContent=n+' published. '+e.message}finally{button.disabled=false;refresh()}}
 }
 })()

@@ -1,7 +1,7 @@
 const $=s=>document.querySelector(s),main=$('main'),msg=$('#msg'),escapeText=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
 let token='',session='',student,view='Credits',generation=0
 async function api(extra){
- const r=await fetch('/api/family',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,session,student,...extra})})
+ const r=await fetch('/api/family',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,session,student,gallery:view==='Gallery',...extra})})
  const d=await r.json();if(!r.ok)throw Error(d.error);return d
 }
 async function show(code){
@@ -23,7 +23,7 @@ async function show(code){
  if(view==='Gallery'&&!pics.length)continue
  count++;feed.insertAdjacentHTML('beforeend','<div class="row"><div>'+escapeText(l.subject)+'<small>'+escapeText(l.date)+' · '+escapeText(l.time)+'</small></div>'+(view==='Credits'?'−1 credit':'')+'</div>')
  if(view==='Gallery')for(const p of pics){
- const img=new Image();img.alt=l.subject+' class';feed.append(img)
+ const img=new Image();img.draggable=false;img.oncontextmenu=e=>e.preventDefault();img.style.cssText='-webkit-touch-callout:none;user-select:none;pointer-events:none';img.alt=l.subject+' class';feed.append(img)
  api({photo:p.id}).then(r=>{const ms=Date.parse(p.expires)-Date.now();if(ms>0&&r.image&&gen===generation){img.src=r.image;setTimeout(()=>img.remove(),ms)}else img.remove()}).catch(()=>img.remove())
  }}
  if(!count)feed.append(view==='Credits'?'No recorded attendance yet.':'No photos available right now.')
