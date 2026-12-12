@@ -17,7 +17,7 @@ window.inviteFamily=async revoke=>{
 const detail=lessonDetail
 lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  const box=document.createElement('section')
- box.innerHTML='<h3>Gallery</h3><p>Save attendance first. Select only families permitted to see every photo in this upload. Photos expire 72 hours after class.</p>'+l.ids.filter(x=>db.attendance[id+'-'+x]==='Present').map(x=>'<label style="display:block"><input type="checkbox" value="'+x+'"> '+esc(student(x).name)+'</label>').join('')+'<input type="file" accept="image/*" multiple><button type="button">Publish photos</button><p role="status"></p><div></div>'
+ box.innerHTML='<h3>Gallery</h3><p>Save attendance first. Select only families permitted to see every photo in this upload. Photos expire 72 hours after class.</p>'+l.ids.filter(x=>db.attendance[id+'-'+x]==='Present').map(x=>'<label style="display:block"><input type="checkbox" value="'+x+'"> '+esc(student(x).name)+'</label>').join('')+'<input type="file" accept="image/*,.heic,.heif" multiple><button type="button">Publish photos</button><p role="status"></p><div></div>'
  $('#modal').append(box)
  const status=box.querySelector('p[role]'),button=box.querySelector('button'),list=box.querySelector('div')
  async function refresh(){
@@ -30,7 +30,7 @@ lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  const students=[...box.querySelectorAll(':checked')].map(x=>+x.value),input=box.querySelector('[type=file]')
  if(!students.length||!input.files.length){status.textContent='Select present students and photos.';return}
  button.disabled=true;let n=0
- try{for(const f of input.files){const img=await createImageBitmap(f),c=document.createElement('canvas')
+ try{for(const f of input.files){const img=await galleryBitmap(f),c=document.createElement('canvas')
  let image
  try{
  for(let edge=1800;edge>=300&&!image;edge=Math.floor(edge*.78)){
@@ -52,3 +52,23 @@ lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  input.value=''}catch(e){status.textContent=n+' published. '+e.message}finally{button.disabled=false;refresh()}}
 }
 })()
+
+async function galleryBitmap(file){
+  try {
+    return await createImageBitmap(file)
+  } catch(e) {
+    if(!/\.hei[cf]$/i.test(file.name)
+      && !/^image\/hei[cf]/i.test(file.type)) throw e
+    try {
+      const {convert}=await import('./gallery-heic.mjs')
+      const jpeg=await convert({
+        blob:file,
+        type:'image/jpeg',
+        quality:.95
+      })
+      return await createImageBitmap(jpeg)
+    } catch(err) {
+      throw Error('Could not convert '+file.name+'. Please try another photo.')
+    }
+  }
+}
