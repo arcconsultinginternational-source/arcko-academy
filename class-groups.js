@@ -111,6 +111,38 @@ sidebar=function(){
      [l.title,l.subject,l.date,l.teacher].join(' ').toLowerCase().includes(query.toLowerCase()))
      .sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
    return html+(rows.length?'<h2 class="sectiongap">One-time classes</h2><div class="class-group-grid">'+rows.map(l=>
-     '<article class="card pad"><span class="badge blue">One-time</span><h3>'+esc(l.title.slice(11))+'</h3><p>'+esc(l.subject)+' · '+esc(l.date)+'</p><p>'+esc(groupClock(l.time))+(l.end_time?' – '+esc(groupClock(l.end_time)):'')+'</p><p>'+l.ids.length+' / 8 students</p>'+btn('View class','lessonDetail('+Number(l.id)+')')+(role==='Admin view'?btn('Add students','editLessonStudents('+Number(l.id)+')',''):'')+'</article>').join('')+'</div>':'');
+     '<article class="card pad"><span class="badge blue">One-time</span><h3>'+esc(l.title.slice(11))+'</h3><p>'+esc(l.subject)+' · '+esc(l.date)+'</p><p>'+esc(groupClock(l.time))+(l.end_time?' – '+esc(groupClock(l.end_time)):'')+'</p><p>'+l.ids.length+' / 8 students</p>'+(canPayWorkshop()?btn('Enrol & record payment','workshopPaymentForm(null,'+Number(l.id)+')'):'')+btn('Check-in & Gallery','lessonDetail('+Number(l.id)+')')+(role==='Admin view'?btn('Add students','editLessonStudents('+Number(l.id)+')',''):'')+'</article>').join('')+'</div>':'');
  };
 })();
+
+;function canPayWorkshop(){return ['admin','owner','manager'].includes(me.role)}
+function workshopPaymentForm(sid,lid){
+if(!canPayWorkshop())return;
+const branch=activeBranch;
+const lessons=db.lessons.filter(l=>!l.class_group_id&&l.title?.startsWith('Workshop · ')&&(!lid||l.id==lid)).sort((a,b)=>a.date.localeCompare(b.date));
+const students=db.students.filter(s=>s.status==='Active'&&(!sid||s.id==sid));
+if(!lessons.length||!students.length)return toast('Create a workshop and an active student first.');
+const req=crypto.randomUUID();let busy=false;
+modal('One-time workshop','Record one paid seat. Check in only when the student arrives.',
+'<div class="formgrid">'+sel('Workshop','lesson',lessons.map(l=>({id:l.id,name:l.date+' '+l.time+' · '+l.title+' · '+l.subject})),lid||lessons.find(l=>l.date>=todayStr())?.id)+
+sel('Student','student',[{id:'',name:'Choose student'},...students.map(s=>({id:s.id,name:s.name+' · '+(s.studentCode||s.id)}))],sid||'')+
+'<label class="field">Full payment received (THB)<input required type="number" min="0.01" step="0.01" name="amount"></label>'+
+sel('Payment method','method',['','Cash','PromptPay','Bank transfer','Card'],'')+field('Payment date','paid',todayStr(),'date')+
+'<p id="seatInfo" class="note full"></p><label class="checkrow full"><input type="checkbox" required name="confirmed">Full payment received and not recorded elsewhere. Add one session and one paid invoice.</label></div><p role="alert" id="payErr"></p>',async v=>{
+if(busy)return;
+const e=$('#payErr'),b=$('#modalform button[type=submit]');
+if(!v.student||!v.method||!v.confirmed||pending||syncFailed||activeBranch!==branch){e.textContent='Check student, payment and connection.';return}
+busy=true;b.disabled=true;
+try{
+const {error}=await sb.rpc('pay_workshop',{p_request:req,p_lesson:v.lesson,p_student:v.student,p_amount:v.amount,p_method:v.method,p_date:v.paid,p_confirmed:true});
+if(error)throw Error(error.message);
+}catch(err){e.textContent=err.message;busy=false;b.disabled=false;return}
+try{await loadAll()}catch{closeModal();toast('Payment saved. Reload before check-in.');return}
+if($('#payErr')!==e)return;
+closeModal();render();lessonDetail(Number(v.lesson));toast('Enrolled. Mark Present on arrival, then save before uploading photos.');
+});
+const f=$('#modalform'),info=$('#seatInfo');
+f.querySelector('button[type=submit]').textContent='Record payment & enrol';
+function update(){const l=lessons.find(x=>x.id==f.elements.lesson.value);info.textContent=l.ids.some(i=>i==f.elements.student.value)?'Already on roster. Only proceed for a new payment. If using existing credits, cancel and open Check-in & Gallery.':l.ids.length+' / 8 students · One date only.';f.elements.confirmed.checked=false}
+f.elements.lesson.onchange=f.elements.student.onchange=update;update();
+}

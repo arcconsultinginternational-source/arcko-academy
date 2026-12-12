@@ -396,3 +396,12 @@ function teacherForm(){
     $('#modalform button[type=submit]').textContent='Schedule once';
   };
 })();
+
+;(()=>{
+const weekly=enrolForm;
+enrolForm=function(id){
+if(!canPayWorkshop()||!db.lessons.some(l=>!l.class_group_id&&l.title?.startsWith('Workshop · ')))return weekly(id);
+modal('Add enrolment',esc(student(id).name),sel('Class type','kind',[{id:'weekly',name:'Weekly group'},{id:'once',name:'One-time workshop'}],'weekly'),v=>{closeModal();if(v.kind==='once')workshopPaymentForm(id,null);else weekly(id)});
+$('#modalform button[type=submit]').textContent='Continue';
+};
+})();
