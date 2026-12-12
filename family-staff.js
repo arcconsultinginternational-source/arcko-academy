@@ -29,27 +29,68 @@ lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  button.onclick=async()=>{
  const students=[...box.querySelectorAll(':checked')].map(x=>+x.value),input=box.querySelector('[type=file]')
  if(!students.length||!input.files.length){status.textContent='Select present students and photos.';return}
- button.disabled=true;let n=0
- try{for(const f of input.files){const img=await galleryBitmap(f),c=document.createElement('canvas')
- let image
- try{
- for(let edge=1800;edge>=300&&!image;edge=Math.floor(edge*.78)){
- const k=Math.min(1,edge/Math.max(img.width,img.height))
- c.width=Math.max(1,Math.round(img.width*k));c.height=Math.max(1,Math.round(img.height*k))
- c.getContext('2d').drawImage(img,0,0,c.width,c.height)
- let low=.5,high=.94
- for(let i=0;i<7;i++){
- const q=i?(low+high)/2:high
- const jpeg=c.toDataURL('image/jpeg',q)
- const size=(jpeg.length-23)*.75
- if(size>300000)high=q
- else{image=jpeg;low=q;if(size>=200000||!i)break}
- }
- }
- }finally{img.close()}
- if(!image)throw Error('Unable to compress photo.')
- await call({action:'upload',students,lesson:id,image});n++;status.textContent=n+' published'}
- input.value=''}catch(e){status.textContent=n+' published. '+e.message}finally{button.disabled=false;refresh()}}
+ 
+button.disabled=input.disabled=true
+const files=Array.from(input.files),failed=[],active=new Set()
+const start=performance.now()
+let saved=0
+
+function show(stage){
+status.textContent=saved+'/'+files.length+' saved · '+stage+' · '+Math.round((performance.now()-start)/1000)+'s'
+}
+
+async function send(f,image){
+try{
+const r=await call({action:'upload',students,lesson:id,image})
+if(!r?.ok)throw Error('Unconfirmed')
+saved++
+}catch(e){
+failed.push(f.name+': '+e.message)
+}
+show('Uploading')
+}
+
+try{
+for(const f of files){
+if(active.size>=3)await Promise.race(active)
+show('Preparing '+f.name)
+try{
+const img=await (typeof galleryBitmap==='function'?galleryBitmap(f):createImageBitmap(f))
+const c=document.createElement('canvas')
+let image
+try{
+for(const [edge,q] of [[1600,.82],[1440,.75],[1200,.7],[960,.65],[720,.6],[480,.55]]){
+const k=Math.min(1,edge/Math.max(img.width,img.height))
+c.width=Math.max(1,Math.round(img.width*k))
+c.height=Math.max(1,Math.round(img.height*k))
+c.getContext('2d').drawImage(img,0,0,c.width,c.height)
+const jpg=c.toDataURL('image/jpeg',q)
+if(jpg.startsWith('data:image/jpeg;base64,')&&jpg.length<=400023){
+image=jpg
+break
+}
+}
+}finally{
+img.close()
+c.width=c.height=0
+}
+if(!image)throw Error('Compression failed')
+const job=send(f,image)
+active.add(job)
+job.then(()=>active.delete(job))
+show('Uploading')
+}catch(e){
+failed.push(f.name+': '+e.message)
+}
+}
+await Promise.all(active)
+input.value=''
+try{await refresh()}catch{}
+show(failed.length?'Check before retrying: '+failed.join('; '):'Upload complete')
+}finally{
+button.disabled=input.disabled=false
+}
+}
 }
 })()
 
