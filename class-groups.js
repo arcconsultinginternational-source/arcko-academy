@@ -19,7 +19,7 @@ function classGroupForm(id){
     const date=v.once_date;
     if(!date || date<todayStr())throw Error('Choose today or a future date.');
     validateClassGroup({...v,weekday:new Date(date+'T12:00:00').getDay()},ids);
-    if(!ids.length)throw Error('Choose at least one enrolled student.');
+    
     if(workshopBranch!==activeBranch || pending || syncFailed || !loaded)throw Error('Wait for syncing to finish and reopen the group.');
     if(db.extras?.Holidays?.some(h=>h.date===date))throw Error('The academy is closed on this date.');
     if(ids.some(i=>!db.students.some(x=>x.id===i && x.status==='Active' && x.sessions>0)))throw Error('Choose active students with credits remaining.');
@@ -64,7 +64,7 @@ function classGroupForm(id){
      }
      date.disabled=!once;date.required=once;
      date.closest('label').style.display=once?'':'none';
-     note.textContent=once?'Saves one calendar lesson for the selected students. No repeats.':info;
+     note.textContent=once?'Create a one-time class. Students can be added now or later. No repeats.':info;
      button.textContent=once?'Schedule once':label;
      $('#class-group-error').textContent='';
    };
@@ -111,6 +111,6 @@ sidebar=function(){
      [l.title,l.subject,l.date,l.teacher].join(' ').toLowerCase().includes(query.toLowerCase()))
      .sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time));
    return html+(rows.length?'<h2 class="sectiongap">One-time classes</h2><div class="class-group-grid">'+rows.map(l=>
-     '<article class="card pad"><span class="badge blue">One-time</span><h3>'+esc(l.title.slice(11))+'</h3><p>'+esc(l.subject)+' · '+esc(l.date)+'</p><p>'+esc(groupClock(l.time))+(l.end_time?' – '+esc(groupClock(l.end_time)):'')+'</p><p>'+l.ids.length+' / 8 students</p>'+btn('View class','lessonDetail('+Number(l.id)+')')+'</article>').join('')+'</div>':'');
+     '<article class="card pad"><span class="badge blue">One-time</span><h3>'+esc(l.title.slice(11))+'</h3><p>'+esc(l.subject)+' · '+esc(l.date)+'</p><p>'+esc(groupClock(l.time))+(l.end_time?' – '+esc(groupClock(l.end_time)):'')+'</p><p>'+l.ids.length+' / 8 students</p>'+btn('View class','lessonDetail('+Number(l.id)+')')+(role==='Admin view'?btn('Add students','editLessonStudents('+Number(l.id)+')',''):'')+'</article>').join('')+'</div>':'');
  };
 })();
