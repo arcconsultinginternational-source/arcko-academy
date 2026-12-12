@@ -51,7 +51,7 @@ function enrolForm(id){
   }catch(e){errorEl.textContent=e.message||'Could not save. Please try again.'}
   finally{submitting=false;const b=$('#modalform button[type=submit]');if(b){b.disabled=false;b.textContent='Confirm payment & enrol'}}
  });
- const summary=()=>{const g=groups.find(x=>x.id===$('#enrol-group').value);$('#enrol-group-summary').textContent=g?`${g.subject} · Every ${groupDays[g.weekday]} · ${groupClock(g.start_time)}–${groupClock(g.end_time)} · ${teacherName(g.teacher_id)} · ${g.room||'Venue not set'} · ${g.student_ids.length}/8 students`:'Choose a group to see the teacher, venue and weekly time.'};$('#enrol-group').onchange=summary;
+ const summary=()=>{const g=groups.find(x=>x.id===$('#enrol-group').value);$('#enrol-group-summary').textContent=g?`${g.subject} · Every ${groupDays[g.weekday]} · ${groupClock(g.start_time)}–${groupClock(g.end_time)} · ${teacherName(g.teacher_id)} · ${g.room||'Venue not set'} · ${g.student_ids.length}/30 students`:'Choose a group to see the teacher, venue and weekly time.'};$('#enrol-group').onchange=summary;
  const form=$('#modalform');form.querySelector('button[type=submit]').textContent='Confirm payment & enrol';
  form.addEventListener('input',()=>{const base=Number(form.elements.base.value),discount=Number(form.elements.discount.value);$('#enrol-total').textContent='Total due: '+money(Math.round((base-discount)*100)/100)});
 }
@@ -66,7 +66,7 @@ function validatePaidEnrolment(v){
  return {price,discount,received,sessions};
 }
 
-function availableEnrolGroups(id){return (db.classGroups||[]).filter(g=>g.active&&(g.student_ids.length<8||g.student_ids.includes(id))).sort((a,b)=>a.subject.localeCompare(b.subject)||a.weekday-b.weekday||a.start_time.localeCompare(b.start_time))}
+function availableEnrolGroups(id){return (db.classGroups||[]).filter(g=>g.active&&(g.student_ids.length<30||g.student_ids.includes(id))).sort((a,b)=>a.subject.localeCompare(b.subject)||a.weekday-b.weekday||a.start_time.localeCompare(b.start_time))}
 
 function holidayForm(id){
   const h=id?(db.extras['Holidays']||[]).find(x=>x.id===id)||{}:{};
@@ -258,7 +258,7 @@ function nextDay(){const d=new Date((window._calDay||todayStr())+'T00:00:00');d.
 function prevWeek(){const d=new Date((window._calDay||todayStr())+'T00:00:00');d.setDate(d.getDate()-7);window._calDay=ymd(d);render()}
 function nextWeek(){const d=new Date((window._calDay||todayStr())+'T00:00:00');d.setDate(d.getDate()+7);window._calDay=ymd(d);render()}
 function changeMonth(n){month+=n;if(month>11){month=0;year++}if(month<0){month=11;year--}render()}
-function lessonForm(id){let l=db.lessons.find(l=>l.id===id)||{};modal(id?'Reschedule lesson':'Schedule a lesson','Choose a time, teacher and students. Up to 8 children per class.',`<div class="formgrid">${sel('Programme','subject',subjects,l.subject,true,'updateLessonStudents(this.value)')}${field('Lesson title','title',l.title||'Creative discovery')}${field('Date','date',l.date||datePlus(1),'date')}${field('Start time','time',l.time||'10:00','time')}${field('End time','end_time',l.end_time||groupDefaultEnd(l.time||'10:00'),'time')}${sel('Teacher','teacher_id',teacherOptions(),l.teacher_id||'')}${field('Venue','room',l.room||'','text',false)}${(!id)?sel('Repeat','repeat',['No repeat','Every week','Every 2 weeks','Every month'],'No repeat'):''}${(!id)?field('Number of occurrences (if repeating)','occurrences',8,'number',false):''}<div class="field full">Students${db.students.filter(s=>(s.status==='Active'&&s.subject===(l.subject||subjects[0]))||l.ids?.includes(s.id)).map(s=>`<label class="checkrow"><input type="checkbox" name="s${s.id}" ${l.ids?.includes(s.id)?'checked':''}>${esc(s.name)}<small style='margin-left:6px;opacity:.6'>${esc(s.subject)}</small></label>`).join('')}</div></div>`,v=>{let ids=db.students.filter(s=>v['s'+s.id]).map(s=>s.id);if(ids.length+(l?.trials||[]).length>8)return toast('Choose 1–8 students');
+function lessonForm(id){let l=db.lessons.find(l=>l.id===id)||{};modal(id?'Reschedule lesson':'Schedule a lesson','Choose a time, teacher and students. Up to 30 children per class.',`<div class="formgrid">${sel('Programme','subject',subjects,l.subject,true,'updateLessonStudents(this.value)')}${field('Lesson title','title',l.title||'Creative discovery')}${field('Date','date',l.date||datePlus(1),'date')}${field('Start time','time',l.time||'10:00','time')}${field('End time','end_time',l.end_time||groupDefaultEnd(l.time||'10:00'),'time')}${sel('Teacher','teacher_id',teacherOptions(),l.teacher_id||'')}${field('Venue','room',l.room||'','text',false)}${(!id)?sel('Repeat','repeat',['No repeat','Every week','Every 2 weeks','Every month'],'No repeat'):''}${(!id)?field('Number of occurrences (if repeating)','occurrences',8,'number',false):''}<div class="field full">Students${db.students.filter(s=>(s.status==='Active'&&s.subject===(l.subject||subjects[0]))||l.ids?.includes(s.id)).map(s=>`<label class="checkrow"><input type="checkbox" name="s${s.id}" ${l.ids?.includes(s.id)?'checked':''}>${esc(s.name)}<small style='margin-left:6px;opacity:.6'>${esc(s.subject)}</small></label>`).join('')}</div></div>`,v=>{let ids=db.students.filter(s=>v['s'+s.id]).map(s=>s.id);if(ids.length+(l?.trials||[]).length>30)return toast('Choose 1–30 students');
 const existingIds=typeof id!=='undefined'?(db.lessons.find(l=>l.id===id)?.ids||[]):[];
 const newIds=ids.filter(sid=>!existingIds.includes(sid));
 const clash=newIds.find(sid=>db.lessons.some(x=>x.id!==id&&x.date===v.date&&x.time===v.time&&(x.ids||[]).includes(sid)));
@@ -288,7 +288,7 @@ function editLessonStudents(id){
     `<div class="field full">Students<div id="lesson-student-list">${db.students.filter(s=>s.status==='Active'||l.ids?.includes(s.id)).map(s=>`<label class="checkrow"><input type="checkbox" name="s${s.id}" ${l.ids?.includes(s.id)?'checked':''}>${esc(s.name)}<small style='margin-left:6px;opacity:.6'>${esc(s.subject)}</small></label>`).join('')}</div></div>`,
     v=>{
       const ids=db.students.filter(s=>v['s'+s.id]).map(s=>s.id);
-      if(ids.length+(l?.trials||[]).length>8)return toast('Choose 1–8 students');
+      if(ids.length+(l?.trials||[]).length>30)return toast('Choose 1–30 students');
       const clash=ids.filter(sid=>!l.ids.includes(sid)).find(sid=>db.lessons.some(x=>x.id!==id&&x.date===l.date&&x.time===l.time&&(x.ids||[]).includes(sid)));
       if(clash)return toast(student(clash).name+' is already in another class at that time');
       (l.ids||[]).filter(x=>!ids.includes(x)).forEach(sid=>{const k=l.id+'-'+sid;if(db.attendance[k]==='Present')student(sid).sessions++;delete db.attendance[k]});
