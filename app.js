@@ -342,3 +342,57 @@ function teacherForm(){
   try{const {data,error}=await sb.functions.invoke('add-teacher',{body:{name:v.name.trim(),email:v.email.trim(),password:v.password,branch_id:activeBranch}});if(error||data?.error)throw new Error(data?.error||'Could not create teacher. Check that add-teacher is deployed and the email is unused.');await loadAll();closeModal();render();toast('Teacher account created')}catch(e){err.textContent=e.message}finally{b.disabled=false}
  });
 }
+
+;(() => {
+  const original = profileContent;
+  const allowed = s => s && s.id && s.status === 'Active' && ['owner','manager','admin'].includes(me.role);
+  profileContent = function(s, ...args) {
+    const body = original.call(this,s,...args);
+    if (!allowed(s) || !['Overview','Enrolments'].includes(profileTab)) return body;
+    return '<div class="card pad" style="margin-bottom:14px"><div class="cardhead"><h3>One-time class</h3>'+
+      '<button type="button" class="primary" onclick="arckoOneTimeWorkshop()">+ Schedule workshop</button></div>'+
+      '<p class="sub">One date only · No weekly group or extra payment</p></div>'+body;
+  };
+  window.arckoOneTimeWorkshop = function() {
+    const s = student(selected);
+    if (!allowed(s)) return toast('Choose an active student.');
+    if (!(s.sessions > 0)) return toast('No credits left. Record a paid enrolment first.');
+    let saving = false;
+    modal('Schedule a one-time class',esc(s.name)+' · One date only. Attendance uses the existing class balance.',
+      '<div class="formgrid">'+
+      field('Class name','title','Workshop')+
+      sel('Programme','subject',[...new Set([s.subject,...subjects].filter(Boolean))],s.subject,true)+
+      field('Date','date',todayStr(),'date')+field('Start time','time','10:00','time')+
+      sel('Teacher','teacher_id',teacherOptions(),'')+field('Venue','room','','text',false)+
+      '</div><p role="alert" id="workshopError" style="color:#a53b29"></p>',async v=>{
+        if (saving) return;
+        const error = $('#workshopError');
+        const fail = message => {error.textContent=message};
+        if (!allowed(s) || student(selected)!==s || !(s.sessions>0)) return fail('Reopen the student to check their enrolment.');
+        if (!v.title.trim() || !v.subject || !v.date || v.date<todayStr() || !v.time) return fail('Enter a name, programme, date from today onwards and start time.');
+        if (db.extras?.Holidays?.some(h=>h.date===v.date)) return fail('The academy is closed that day.');
+        const same = db.lessons.filter(l=>l.date===v.date && String(l.time).slice(0,5)===v.time);
+        if (same.some(l=>l.ids?.includes(s.id))) return fail('This student already has a class at that time.');
+        if (v.teacher_id && same.some(l=>l.teacher_id===v.teacher_id)) return fail('This teacher already has a class at that time.');
+        if (pending || syncFailed) return fail('Wait for syncing to finish or reload before scheduling.');
+        saving=true;
+        const submit = $('#modalform button[type=submit]');
+        submit.disabled=true;
+        submit.textContent='Saving…';
+        try {
+          db.lessons.push({id:Date.now(),subject:v.subject,title:v.title.trim(),date:v.date,time:v.time,
+            teacher_id:v.teacher_id||null,teacher:teacherName(v.teacher_id),room:v.room||'',ids:[s.id],trials:[]});
+          save();
+          await syncChain;
+          if (syncFailed) throw Error();
+        } catch {
+          submit.textContent='Check calendar';
+          return fail('Could not confirm the save. Reload and check the calendar before trying again.');
+        }
+        if ($('#workshopError')===error) {closeModal();render()}
+        toast('One class scheduled for '+v.date+' at '+v.time);
+      });
+    $('#modalform input[name=date]').min=todayStr();
+    $('#modalform button[type=submit]').textContent='Schedule once';
+  };
+})();
