@@ -148,21 +148,23 @@ module.exports=async(req,res)=>{
  uid=v.sub;line=hash(uid)
  }
  if(!line)fail('Please sign in with LINE to open Student Club.')
+ let linkedSid
  if(code){
  if(!/^[a-f0-9]{24}$/.test(code))fail('Check your invitation code.')
  links=await db('family_links?line_id=is.null&code_hash=eq.'+hash(code)+'&valid_until=gt.'+iso,'PATCH',{line_id:line,code_hash:null,valid_until:null})
  if(!links.length)fail('Code expired or used. Ask Arcko for a new one.')
+ linkedSid=links[0].student_id
  }
  links=await db('family_links?line_id=eq.'+line)
  if(!links?.length)return res.json({children:[]})
  const ids=links.map(x=>id(x.student_id))
  const children=await db('students?select=id,name,total,sessions_used,coins&status=eq.Active&id=in.('+ids.join(',')+')')
- const sid=b.student?id(b.student):children[0]?.id
+ const sid=linkedSid??(b.student?id(b.student):children[0]?.id)
  if(!children.some(s=>s.id===sid))return res.json({children:[]})
  if(a==='clubOpt'||a==='clubPrefs'){
    const link=links.find(x=>x.student_id===sid)
    if(!link)fail('Link this child first.')
-   return res.json(await club.preference(db,link.id,uid,b))
+   return res.json({...await club.preference(db,link.id,uid,b),promptKey:hash('prompt:'+line+':'+link.id)})
  }
  const rows=await db('attendance?select=lesson_id&status=eq.Present&student_id=eq.'+sid)
  const lessonIds=[...new Set(rows.map(r=>id(r.lesson_id)))]
@@ -182,6 +184,6 @@ module.exports=async(req,res)=>{
  if(Date.parse(pic.expires)<=Date.now())fail('Photo expired')
  return res.json({image})
  }
- return res.json({children,sid,att,photos:allowed})
+ return res.json({children,sid,att,photos:allowed,alerts:club.ready()})
  }catch(e){res.status(400).json({error:e.message?.length<100?e.message:'Unable to complete request.'})}
 }
