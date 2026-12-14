@@ -6,8 +6,85 @@ async function call(body){
  const r=await fetch('/api/family',{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+session.access_token},body:JSON.stringify(body)})
  const d=await r.json();if(!r.ok)throw Error(d.error);return d
 }
+const oldSettings=settings
+settings=function(){
+ return oldSettings()+'<section class="card pad"><h3>Student Club</h3><button onclick="clubSettings()">LINE notification settings</button></section>'
+}
+function panel(title,html){
+ const el=$('#modal')
+ el.innerHTML='<button class="close" onclick="closeModal()" aria-label="Close">×</button><h2>'+esc(title)+'</h2>'+html+'<p role="status"></p>'
+ el.showModal()
+ return el.querySelector('[role=status]')
+}
+window.clubSettings=async()=>{
+ const branch=activeBranch
+ const labels={photos:'Gallery · once per class',reminder:'Class reminder · about 24 hours before',credits:'Balance drops to 2 credits',custom:'Custom messages from staff'}
+ const note=panel('LINE notifications','<p>For '+esc(db.branchInfo.name)+' · Only parents who opt in receive alerts.</p>')
+ note.textContent='Checking settings…'
+ try{
+ const d=await call({action:'clubSettings',branch})
+ if(!note.isConnected)return
+ const form=document.createElement('form')
+ form.innerHTML=Object.entries(labels).map(([k,label])=>'<label style="display:block;padding:10px 0"><input type="checkbox" name="'+k+'" '+(d.settings[k]?'checked':'')+'> '+label+'</label>').join('')+'<button class="primary">Save settings</button>'
+ note.before(form)
+ note.textContent=d.ready?'':'LINE delivery is not configured yet.'
+ form.onsubmit=async e=>{
+ e.preventDefault()
+ const values=Object.fromEntries(Object.keys(labels).map(k=>[k,form.elements[k].checked]))
+ try{await call({action:'clubSettings',branch,values});note.textContent=d.ready?'Settings saved.':'Saved. LINE delivery is still off until setup is complete.'}catch(err){note.textContent=err.message}
+ }
+ }catch{note.textContent='Could not load settings. Check the Student Club database setup and your sign-in.'}
+}
+window.clubMessage=()=>{
+ const branch=activeBranch,sid=selected
+ const note=panel('Message · '+student(sid).name,
+ '<p>Send to this student’s linked parents who opted in.</p><form id="lineDraft">'+
+ '<label class="field">Template<select><option>Custom event</option><option>3D product shipped</option><option>Promotion</option></select></label>'+
+ '<label class="field">Message<textarea required rows="5" maxlength="1000" placeholder="Write your message…"></textarea></label>'+
+ '<label class="field">Optional link<input type="url" maxlength="500" placeholder="https://…"></label>'+
+ '<label><input type="checkbox"> Includes a promotion or link · offers subscribers only</label>'+
+ '<div class="formfoot"><button class="primary">Preview message</button></div></form>')
+ const form=$('#lineDraft'),[template,message,url,promo,preview]=form.elements
+ template.onchange=()=>{
+ message.value=['','Hi! Your 3D print is on its way! We can’t wait for you to unbox your design. ✨','Hi! We have a special offer for you at Arcko.'][template.selectedIndex]
+ promo.checked=template.selectedIndex===2||!!url.value
+ }
+ url.oninput=()=>{if(url.value)promo.checked=true}
+ form.onsubmit=async e=>{
+ e.preventDefault()
+ const draft={branch,student:sid,message:message.value,url:url.value,promo:promo.checked}
+ form.inert=true
+ note.textContent='Checking recipients…'
+ try{
+ const d=await call({...draft,action:'clubPreview'})
+ if(!d.count){note.textContent='No eligible parents. Check Student Club opt-in and offer preferences.';form.inert=false;return}
+ form.hidden=true
+ const card=document.createElement('div')
+ card.innerHTML='<p style="white-space:pre-wrap;overflow-wrap:anywhere;background:#eef7e6;padding:16px;border-radius:14px"></p><button>Edit</button> <button class="primary">Send via LINE</button>'
+ card.querySelector('p').textContent=d.message
+ note.before(card)
+ note.textContent=d.count+' linked parent account(s) · '+(draft.promo?'Promotion':'Student update')
+ const [edit,send]=card.querySelectorAll('button')
+ const request=crypto.randomUUID()
+ edit.onclick=()=>{card.remove();form.hidden=form.inert=false;note.textContent=''}
+ send.onclick=async()=>{
+ send.disabled=edit.disabled=true
+ note.textContent='Sending…'
+ try{
+ const r=await call({...draft,action:'clubSend',request,stamp:d.stamp})
+ if(!r.total)throw Error('Session changed.')
+ note.textContent='LINE accepted '+r.accepted+' of '+r.total+' messages. This is not a read receipt.'
+ if(r.accepted===r.total){send.textContent='Submitted';return}
+ }catch(err){note.textContent='Not confirmed. '+err.message}
+ send.textContent='Retry same message'
+ send.disabled=false
+ }
+ }catch(err){note.textContent=err.message;form.inert=false}
+ }
+}
+
 const base=profile
-profile=function(){return base()+(['owner','manager','admin'].includes(me.role)?'<section class="card pad"><h3>Parent access</h3><button onclick="inviteFamily()">Create invitation</button> <button onclick="inviteFamily(true)">Revoke all access</button></section>':'')}
+profile=function(){return base()+(['owner','manager','admin'].includes(me.role)?'<section class="card pad"><h3>Parent access</h3><button onclick="inviteFamily()">Create invitation</button> <button onclick="inviteFamily(true)">Revoke all access</button> <button onclick="clubMessage()">Message parents</button> <button onclick="clubSettings()">LINE settings</button></section>':'')}
 window.inviteFamily=async revoke=>{
  try{if(!confirm(revoke?'Remove every parent link and code for this child?':'Create a code for this child’s verified guardian? This replaces unused codes only. Linked LINE accounts keep access.'))return
  const d=await call({action:revoke?'revoke':'invite',student:selected})

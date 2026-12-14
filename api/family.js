@@ -1,11 +1,12 @@
+const club=require('../lib/club')
 const crypto=require('node:crypto')
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex')
 const fail=m=>{throw new Error(m)}
 const id=x=>Number.isSafeInteger(+x)&&+x>0?+x:fail('Invalid record')
 const env=process.env
-async function db(path,method='GET',body){
+async function db(path,method='GET',body,prefer='return=representation'){
  const key=env.SUPABASE_SERVICE_ROLE_KEY
- const r=await fetch(env.SUPABASE_URL+'/rest/v1/'+path,{method,headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json',Prefer:'return=representation'},body:JSON.stringify(body)})
+ const r=await fetch(env.SUPABASE_URL+'/rest/v1/'+path,{method,headers:{apikey:key,Authorization:'Bearer '+key,'Content-Type':'application/json',Prefer:prefer},body:JSON.stringify(body)})
  if(!r.ok)fail('Database request failed. Check migration and connection.')
  return r.json()
 }
@@ -54,13 +55,16 @@ module.exports=async(req,res)=>{
  if(req.method!=='POST')return res.status(405).end()
  try{
  const b=req.body||{},a=b.action,now=Date.now(),iso=new Date(now).toISOString()
+ if(a==='clubWorker')return res.json(await club.worker(db,req.headers['x-club-worker']))
  if(a==='cleanup'){await clean(req.headers['x-gallery-worker']);return res.json({ok:true})}
  const token=req.headers.authorization||''
- if(['invite','revoke','upload','remove','photos','galleryAccess'].includes(a)){
+ const clubStaff=['clubSettings','clubPreview','clubSend'].includes(a)
+ if(clubStaff||['invite','revoke','upload','remove','photos','galleryAccess'].includes(a)){
  const u=await fetch(env.SUPABASE_URL+'/auth/v1/user',{headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,Authorization:token}})
  if(!u.ok)fail('Sign in to Arcko again.')
  const user=await u.json(),[p]=await db('profiles?select=id,role,branch_id&id=eq.'+encodeURIComponent(user.id))
  if(!p||!['owner','admin','manager','teacher'].includes(p.role))fail('Staff only')
+ if(clubStaff)return res.json(await club.staff(db,b,p,id))
  const branch=r=>r&&(p.role==='owner'||p.branch_id===r.branch_id)
  if(['invite','revoke'].includes(a)){
  const sid=id(b.student),[s]=await db('students?select=id,branch_id&id=eq.'+sid)
@@ -135,13 +139,13 @@ module.exports=async(req,res)=>{
  if(b.images!==undefined)return res.json({ok:true,saved:saved.length})
  return res.json({ok:true})
  }
- let line=null,links
+ let line=null,links,uid
  const code=String(b.code||'').trim().toLowerCase()
  if(b.token){
  const r=await fetch('https://api.line.me/oauth2/v2.1/verify',{method:'POST',body:new URLSearchParams({id_token:b.token,client_id:env.LINE_CHANNEL_ID})})
  const v=await r.json()
  if(!r.ok||!v.sub||v.aud!==env.LINE_CHANNEL_ID)fail('Reopen this page from LINE.')
- line=hash(v.sub)
+ uid=v.sub;line=hash(uid)
  }
  if(!line)fail('Please sign in with LINE to open Student Club.')
  if(code){
@@ -155,6 +159,11 @@ module.exports=async(req,res)=>{
  const children=await db('students?select=id,name,total,sessions_used,coins&status=eq.Active&id=in.('+ids.join(',')+')')
  const sid=b.student?id(b.student):children[0]?.id
  if(!children.some(s=>s.id===sid))return res.json({children:[]})
+ if(a==='clubOpt'||a==='clubPrefs'){
+   const link=links.find(x=>x.student_id===sid)
+   if(!link)fail('Link this child first.')
+   return res.json(await club.preference(db,link.id,uid,b))
+ }
  const rows=await db('attendance?select=lesson_id&status=eq.Present&student_id=eq.'+sid)
  const lessonIds=[...new Set(rows.map(r=>id(r.lesson_id)))]
  const att=[]
@@ -162,7 +171,7 @@ module.exports=async(req,res)=>{
  const lessons=await db('lessons?select=id,date,subject,time&id=in.('+lessonIds.slice(i,i+80).join(',')+')')
  for(const lesson of lessons)att.push({lesson_id:lesson.id,lessons:lesson})
  }
- if(!b.gallery&&!b.photo)return res.json({children,sid,att,photos:[]})
+ if(!b.gallery&&!b.photo)return res.json({children,sid,att,photos:[],alerts:club.ready()})
  const photos=await db('family_images?select=id,lesson_id,expires&expires=gt.'+iso+'&audience=cs.{'+sid+'}')
  const allowed=photos.filter(x=>att.some(y=>y.lesson_id===x.lesson_id))
  if(b.photo){
