@@ -15,10 +15,93 @@ window.inviteFamily=async revoke=>{
  }catch(e){alert(e.message)}
 }
 const uploads=new Map()
+function galleryAccess(lesson,box,refresh){
+ const panel=document.createElement('section')
+ panel.style.cssText='margin:16px 0;padding:14px;background:#f2f8ec;border-radius:16px'
+ panel.innerHTML='<button type="button" aria-expanded="false">Manage Access</button><p role="status" style="margin:6px 0"></p><div hidden></div>'
+ box.querySelector('h3').after(panel)
+ const [toggle,note,body]=panel.children
+ const lid=lesson.id
+ function close(){
+   body.hidden=true
+   body.replaceChildren()
+   toggle.setAttribute('aria-expanded','false')
+   toggle.textContent='Manage Access'
+ }
+ toggle.onclick=async()=>{
+   note.textContent=''
+   if(!body.hidden){close();return}
+   if(uploads.get(lid)?.busy){note.textContent='Wait for the upload to finish first.';return}
+   toggle.disabled=true
+   note.textContent='Checking photo access…'
+   try{
+     const rows=await call({action:'photos',lesson:lid})
+     if(!rows.length){note.textContent='No unexpired photos for this class.';return}
+     note.textContent=rows.length+' current photo'+(rows.length===1?'':'s')+' · Original expiry applies.'
+     body.hidden=false
+     toggle.textContent='Close access settings'
+     toggle.setAttribute('aria-expanded','true')
+     body.innerHTML='<p>Check a student to share all existing class photos with their linked parents. Uncheck to remove access. A dash means only some photos are shared.</p>'
+     const present=new Set(lesson.ids.filter(x=>db.attendance[lid+'-'+x]==='Present').map(Number))
+     const people=new Set([...present,...rows.flatMap(row=>row.audience)])
+     const changes=new Map()
+     const save=document.createElement('button')
+     save.type='button'
+     save.disabled=true
+     save.textContent='Update access'
+     for(const sid of people){
+       const count=rows.filter(row=>row.audience.includes(sid)).length
+       const label=document.createElement('label')
+       label.style.cssText='display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid #d5e2cf;cursor:pointer'
+       const check=document.createElement('input')
+       check.type='checkbox'
+       check.style.cssText='width:20px;height:20px;flex:none'
+       check.checked=count===rows.length
+       check.indeterminate=count>0&&count<rows.length
+       const name=student(sid).name
+       const detail=document.createElement('small')
+       detail.style.marginLeft='auto'
+       detail.textContent=count+'/'+rows.length+(present.has(sid)?' shared':' assigned · not present')
+       check.onchange=()=>{
+         if(!present.has(sid)&&check.checked){
+           check.checked=count===rows.length
+           check.indeterminate=!check.checked
+           changes.delete(sid)
+         }else if(check.checked?count===rows.length:!count)changes.delete(sid)
+         else changes.set(sid,check.checked)
+         save.disabled=!changes.size
+         detail.textContent=changes.has(sid)?(check.checked?'Share all':'Remove access'):count+'/'+rows.length+' assigned'
+       }
+       if(!present.has(sid)){check.indeterminate=false;check.checked=true}
+       label.append(check,name,detail)
+       body.append(label)
+     }
+     body.append(save)
+     save.onclick=async()=>{
+       const add=[],remove=[]
+       for(const [sid,give] of changes)(give?add:remove).push(sid)
+       const names=ids=>ids.map(x=>student(x).name).join(', ')
+       const summary=[add.length?'Share all '+rows.length+' photos with the families of: '+names(add):'',
+         remove.length?'Remove photo access for: '+names(remove):''].filter(Boolean).join('\n')
+       if(!summary||!confirm(summary+'\n\nUpdate access for this class only?'))return
+       toggle.disabled=save.disabled=true
+       body.inert=true
+       note.textContent='Updating access…'
+       try{
+         const result=await call({action:'galleryAccess',lesson:lid,add,remove,snapshot:rows.map(row=>[row.id,row.audience])})
+         if(!result.ok)throw Error('Update not confirmed.')
+         note.textContent='✓ Access updated. Parents can reopen Gallery to see changes.'
+       }catch(e){note.textContent=e.message+' Reopen Manage Access to check current permissions.'}
+       finally{close();body.inert=false;toggle.disabled=false;refresh()}
+     }
+   }catch(e){note.textContent=e.message}
+   finally{toggle.disabled=false}
+ }
+}
 const detail=lessonDetail
 lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  const box=document.createElement('section')
- box.innerHTML='<h3>Gallery</h3><p>Save attendance first. Select only families permitted to see every photo in this upload. Photos expire 72 hours after class.</p>'+l.ids.filter(x=>db.attendance[id+'-'+x]==='Present').map(x=>'<label style="display:block"><input type="checkbox" value="'+x+'"> '+esc(student(x).name)+'</label>').join('')+'<input type="file" accept="image/*,.heic,.heif" multiple><button type="button">Publish photos</button><p role="status"></p><div></div>'
+ box.innerHTML='<h3>Gallery</h3><p>Save attendance first. Select only families permitted to see every photo in this upload. Photos expire 72 hours after class.</p>'+l.ids.filter(x=>db.attendance[id+'-'+x]==='Present').map(x=>'<label style="display:block"><input type="checkbox" data-upload value="'+x+'"> '+esc(student(x).name)+'</label>').join('')+'<input type="file" accept="image/*,.heic,.heif" multiple><button type="button">Publish photos</button><p role="status"></p><div></div>'
  $('#modal').append(box)
  const status=box.querySelector('p[role]'),button=box.querySelector('button'),list=box.querySelector('div')
  const input=box.querySelector('[type=file]')
@@ -43,12 +126,13 @@ lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
    bar.max=total
    bar.value=saved
    bar.style.display='block'
-   for(const el of box.querySelectorAll('input')){
+   for(const el of box.querySelectorAll('[data-upload],input[type=file]')){
      el.disabled=busy
    }
    button.disabled=busy
    button.textContent=busy?'Uploading…':'Publish photos'
  }
+ galleryAccess(l,box,refresh)
  refresh()
  const previous=uploads.get(id)
  if(previous){
@@ -62,7 +146,7 @@ lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  }
  button.onclick=async()=>{
    if(uploads.get(id)?.busy)return
-   const students=[...box.querySelectorAll(':checked')].map(x=>+x.value)
+   const students=[...box.querySelectorAll('[data-upload]:checked')].map(x=>+x.value)
    const files=Array.from(input.files)
    if(!students.length||!files.length){status.textContent='Select present students and photos.';return}
    const state={busy:true,total:files.length,saved:0,render:renderUpload,refresh}

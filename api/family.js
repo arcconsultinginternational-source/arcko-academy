@@ -56,7 +56,7 @@ module.exports=async(req,res)=>{
  const b=req.body||{},a=b.action,now=Date.now(),iso=new Date(now).toISOString()
  if(a==='cleanup'){await clean(req.headers['x-gallery-worker']);return res.json({ok:true})}
  const token=req.headers.authorization||''
- if(['invite','revoke','upload','remove','photos'].includes(a)){
+ if(['invite','revoke','upload','remove','photos','galleryAccess'].includes(a)){
  const u=await fetch(env.SUPABASE_URL+'/auth/v1/user',{headers:{apikey:env.SUPABASE_SERVICE_ROLE_KEY,Authorization:token}})
  if(!u.ok)fail('Sign in to Arcko again.')
  const user=await u.json(),[p]=await db('profiles?select=id,role,branch_id&id=eq.'+encodeURIComponent(user.id))
@@ -75,7 +75,40 @@ module.exports=async(req,res)=>{
  const lid=id(b.lesson),[l]=await db('lessons?select=id,date,time,end_time,branch_id,teacher_id&id=eq.'+lid)
  if(!branch(l)||(p.role==='teacher'&&l.teacher_id!==p.id))fail('Not assigned to this lesson')
  const q='family_images?lesson_id=eq.'+lid
- if(a==='photos')return res.json(await db(q+'&select=id,audience,expires&expires=gt.'+iso))
+ const active=q+'&select=id,audience,expires&expires=gt.'+iso+'&order=id'
+ if(a==='photos')return res.json(await db(active))
+ if(a==='galleryAccess'){
+   const add=[...new Set(b.add.map(id))],remove=new Set(b.remove.map(id))
+   if(add.some(x=>remove.has(x))||(!add.length&&!remove.size))fail('Choose an access change.')
+   const rows=await db(active)
+   const snapshot=rows.map(row=>[row.id,row.audience])
+   if(!rows.length||JSON.stringify(snapshot)!==JSON.stringify(b.snapshot))
+     fail('Photos or access changed. Reopen Manage Access and try again.')
+   if(add.length){
+     const present=await db('attendance?select=student_id&status=eq.Present&lesson_id=eq.'+lid)
+     if(!add.every(x=>present.some(y=>y.student_id===x)))fail('Save attendance as Present first.')
+   }
+   // Only update reviewed photos that still have their original audience.
+   const groups=new Map()
+   for(const row of rows){
+     const before=row.audience.map(id)
+     const after=[...new Set([...before.filter(x=>!remove.has(x)),...add])]
+     if(JSON.stringify(before)===JSON.stringify(after))continue
+     const key=before.join(',')
+     if(!groups.has(key))groups.set(key,{after,ids:[]})
+     groups.get(key).ids.push(row.id)
+   }
+   for(const [before,{after,ids}] of groups){
+     for(let i=0;i<ids.length;i+=60){
+       const batch=ids.slice(i,i+60)
+       const path=q+'&select=id&expires=gt.'+new Date().toISOString()+
+         '&audience=eq.{'+before+'}&id=in.('+batch.join(',')+')'
+       const updated=await db(path,'PATCH',{audience:after})
+       if(updated.length!==batch.length)fail('Some photos changed. Recheck access.')
+     }
+   }
+   return res.json({ok:true})
+ }
  if(a==='remove'){await db(q+'&id=eq.'+encodeURIComponent(b.photo),'DELETE');return res.json({ok:true})}
  const expiry=end(l)+72*3600000
  if(!Number.isFinite(expiry)||expiry<=now+60000||now<Date.parse(l.date+'T'+l.time+'+07:00'))fail('Upload during or within 3 days of class.')
@@ -134,7 +167,7 @@ module.exports=async(req,res)=>{
  const allowed=photos.filter(x=>att.some(y=>y.lesson_id===x.lesson_id))
  if(b.photo){
  if(!allowed.some(x=>x.id===b.photo))fail('Photo unavailable')
- const [pic]=await db('family_images?select=image,object_name,expires&id=eq.'+encodeURIComponent(b.photo)+'&expires=gt.'+new Date().toISOString())
+ const [pic]=await db('family_images?select=image,object_name,expires&id=eq.'+encodeURIComponent(b.photo)+'&audience=cs.{'+sid+'}&expires=gt.'+new Date().toISOString())
  if(!pic)fail('Photo unavailable')
  const image=pic.object_name?await storage('GET',pic.object_name):pic.image
  if(Date.parse(pic.expires)<=Date.now())fail('Photo expired')
