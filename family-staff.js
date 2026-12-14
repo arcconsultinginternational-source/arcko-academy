@@ -14,57 +14,122 @@ window.inviteFamily=async revoke=>{
  if(d.code)prompt('Send privately to the verified guardian. Redeem once within 24 hours. Access continues until revoked.',d.code);else toast('Access revoked')
  }catch(e){alert(e.message)}
 }
+const uploads=new Map()
 const detail=lessonDetail
 lessonDetail=function(id){detail(id);const l=db.lessons.find(x=>x.id===id)
  const box=document.createElement('section')
  box.innerHTML='<h3>Gallery</h3><p>Save attendance first. Select only families permitted to see every photo in this upload. Photos expire 72 hours after class.</p>'+l.ids.filter(x=>db.attendance[id+'-'+x]==='Present').map(x=>'<label style="display:block"><input type="checkbox" value="'+x+'"> '+esc(student(x).name)+'</label>').join('')+'<input type="file" accept="image/*,.heic,.heif" multiple><button type="button">Publish photos</button><p role="status"></p><div></div>'
  $('#modal').append(box)
  const status=box.querySelector('p[role]'),button=box.querySelector('button'),list=box.querySelector('div')
+ const input=box.querySelector('[type=file]')
+ const bar=document.createElement('progress')
+ bar.style.cssText='display:block;width:100%;accent-color:#518014'
+ bar.style.display='none'
+ status.style.cssText='font-weight:700;padding:10px;overflow-wrap:anywhere'
+ status.after(bar)
+ const errors=document.createElement('p')
+ list.before(errors)
+ let version=0
  async function refresh(){
- try{const rows=await call({action:'photos',lesson:id});list.replaceChildren()
+ const request=++version
+ try{const rows=await call({action:'photos',lesson:id});if(request!==version)return;errors.textContent="";list.replaceChildren()
  for(const row of rows){const b=document.createElement('button');b.type='button';b.textContent='Remove photo · '+row.audience.map(x=>student(x).name).join(', ')+' · '+new Date(row.expires).toLocaleString()
- b.onclick=async()=>{if(confirm('Permanently delete this photo?'))try{await call({action:'remove',lesson:id,photo:row.id});refresh()}catch(e){status.textContent=e.message}};list.append(b)}
- }catch(e){status.textContent=e.message}}
+ b.onclick=async()=>{if(confirm('Permanently delete this photo?'))try{await call({action:'remove',lesson:id,photo:row.id});refresh()}catch(e){errors.textContent=e.message}};list.append(b)}
+ }catch(e){errors.textContent=e.message}}
+ function renderUpload(state){
+   const {busy,total,saved,message,failed}=state
+   status.textContent=message
+   status.style.background=failed?'#fff1d6':busy?'#e9f3ff':'#e6f6dc'
+   bar.max=total
+   bar.value=saved
+   bar.style.display='block'
+   for(const el of box.querySelectorAll('input')){
+     el.disabled=busy
+   }
+   button.disabled=busy
+   button.textContent=busy?'Uploading…':'Publish photos'
+ }
  refresh()
+ const previous=uploads.get(id)
+ if(previous){
+   previous.render=renderUpload
+   previous.refresh=refresh
+   renderUpload(previous)
+ }
+ input.onchange=()=>{
+   status.textContent=input.files.length+' selected · Press Publish photos to start'
+   bar.style.display='none'
+ }
  button.onclick=async()=>{
- const students=[...box.querySelectorAll(':checked')].map(x=>+x.value),input=box.querySelector('[type=file]')
- if(!students.length||!input.files.length){status.textContent='Select present students and photos.';return}
- 
-button.disabled=input.disabled=true
-const files=Array.from(input.files),failed=[],active=new Set()
-const start=performance.now()
-let saved=0
-
-function show(stage){
-status.textContent=saved+'/'+files.length+' saved · '+stage+' · '+Math.round((performance.now()-start)/1000)+'s'
+   if(uploads.get(id)?.busy)return
+   const students=[...box.querySelectorAll(':checked')].map(x=>+x.value)
+   const files=Array.from(input.files)
+   if(!students.length||!files.length){status.textContent='Select present students and photos.';return}
+   const state={busy:true,total:files.length,saved:0,render:renderUpload,refresh}
+   uploads.set(id,state)
+   const failed=[],active=new Set(),start=performance.now()
+   let prepared=0
+   function show(){
+     const elapsed=Math.floor((performance.now()-start)/1000)+'s'
+     const stage=state.busy?(active.size?'Uploading':'Preparing photos'):(failed.length?'Upload incomplete':'✓ Upload complete')
+     state.message=stage+' · '+state.saved+'/'+files.length+' saved · '+elapsed+
+       (state.busy?' · '+prepared+' prepared. Keep this tab open.':failed.length?' · Check before retrying: '+failed.join('; '):'')
+     state.failed=!state.busy&&failed.length>0
+     state.render(state)
+   }
+   const timer=setInterval(show,1000)
+   show()
+   async function send(batch){
+     try{
+       const r=await call({action:'upload',students,lesson:id,images:batch.map(item=>item.image)})
+       if(!r?.ok||r.saved!==batch.length)throw Error('Save not confirmed')
+       state.saved+=r.saved
+     }catch(e){failed.push(batch.map(item=>item.name).join(', ')+': '+e.message)}
+   }
+   let batch=[]
+   for(const f of files){
+     try{
+       batch.push({name:f.name,image:await compress(f)})
+       prepared++
+     }catch(e){failed.push(f.name+': '+e.message)}
+     if(batch.length===4||(f===files[files.length-1]&&batch.length)){
+       if(active.size>=2)await Promise.race(active)
+       const job=send(batch)
+       active.add(job)
+       job.then(()=>{active.delete(job);show()})
+       batch=[]
+     }
+     show()
+   }
+   await Promise.all(active)
+   clearInterval(timer)
+   input.value=''
+   state.busy=false
+   show()
+   if(!box.isConnected||!$('#modal').open)toast(state.message)
+   state.refresh()
+   state.render=null
+   state.refresh=null
+ }
 }
-
-async function send(f,image){
-try{
-const r=await call({action:'upload',students,lesson:id,image})
-if(!r?.ok)throw Error('Unconfirmed')
-saved++
-}catch(e){
-failed.push(f.name+': '+e.message)
-}
-show('Uploading')
-}
-
-try{
-for(const f of files){
-if(active.size>=3)await Promise.race(active)
-show('Preparing '+f.name)
-try{
+async function compress(f){
 const img=await (typeof galleryBitmap==='function'?galleryBitmap(f):createImageBitmap(f))
 const c=document.createElement('canvas')
 let image
 try{
-for(const [edge,q] of [[1600,.82],[1440,.75],[1200,.7],[960,.65],[720,.6],[480,.55]]){
+for(const [edge,q] of [[1440,.77],[1200,.7],[960,.65],[720,.6],[480,.55]]){
 const k=Math.min(1,edge/Math.max(img.width,img.height))
 c.width=Math.max(1,Math.round(img.width*k))
 c.height=Math.max(1,Math.round(img.height*k))
 c.getContext('2d').drawImage(img,0,0,c.width,c.height)
-const jpg=c.toDataURL('image/jpeg',q)
+const blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',q))
+if(!blob||blob.size>300000)continue
+const jpg=await new Promise((resolve,reject)=>{
+ const reader=new FileReader()
+ reader.onload=()=>resolve(reader.result)
+ reader.onerror=()=>reject(reader.error)
+ reader.readAsDataURL(blob)
+})
 if(jpg.startsWith('data:image/jpeg;base64,')&&jpg.length<=400023){
 image=jpg
 break
@@ -75,22 +140,7 @@ img.close()
 c.width=c.height=0
 }
 if(!image)throw Error('Compression failed')
-const job=send(f,image)
-active.add(job)
-job.then(()=>active.delete(job))
-show('Uploading')
-}catch(e){
-failed.push(f.name+': '+e.message)
-}
-}
-await Promise.all(active)
-input.value=''
-try{await refresh()}catch{}
-show(failed.length?'Check before retrying: '+failed.join('; '):'Upload complete')
-}finally{
-button.disabled=input.disabled=false
-}
-}
+return image
 }
 })()
 

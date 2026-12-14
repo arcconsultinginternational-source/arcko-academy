@@ -82,8 +82,24 @@ module.exports=async(req,res)=>{
  const present=await db('attendance?select=student_id&status=eq.Present&lesson_id=eq.'+lid)
  const audience=b.students.map(id)
  if(!audience.length||!audience.every(x=>present.some(y=>y.student_id===x)))fail('Save attendance as Present first.')
- if(!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(b.image)||b.image.length>1500000)fail('Choose a smaller JPEG.')
- await storePhoto({lesson_id:lid,audience,expires:new Date(expiry)},b.image)
+ // Keep single-image clients working during rollout.
+ const images=b.images===undefined?[b.image]:b.images
+ if(!Array.isArray(images)||!images.length||images.length>4)fail('Send 1–4 photos.')
+ const items=images.map(url=>{
+   if(typeof url!=='string'||url.length>400023||!/^data:image\/jpeg;base64,\/9j\/[A-Za-z0-9+/=]+$/.test(url))fail('Choose a smaller JPEG.')
+   return {name:crypto.randomUUID()+'.jpg',data:Buffer.from(url.slice(23),'base64')}
+ })
+ // Queue orphan cleanup before writing. Publish only after all storage writes succeed.
+ const due=new Date(Date.now()+600000)
+ await db('gallery_gc','POST',items.map(({name})=>({name,due})))
+ const writes=await Promise.allSettled(items.map(({name,data})=>storage('POST',name,data)))
+ if(writes.some(w=>w.status==='rejected'))fail('Storage failed. Batch was not published.')
+ const saved=await db('family_images?select=id','POST',items.map(({name})=>({
+   lesson_id:lid,audience,expires:new Date(expiry),object_name:name
+ })))
+ if(saved.length!==items.length)fail('Check the gallery before retrying.')
+ await db('gallery_gc?name=in.('+items.map(x=>x.name).join(',')+')&due=gt.'+new Date().toISOString(),'DELETE').catch(()=>{})
+ if(b.images!==undefined)return res.json({ok:true,saved:saved.length})
  return res.json({ok:true})
  }
  let line=null,links
