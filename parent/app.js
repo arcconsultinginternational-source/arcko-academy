@@ -29,7 +29,7 @@ async function show(code){
  '<section class="balance"><div>Classes left<strong>'+(s.total-s.sessions_used)+'</strong><small>'+s.sessions_used+' of '+s.total+' used</small></div><div>Arcko Coins<strong>'+(s.coins||0)+'</strong></div></section><nav>'+['Credits','Gallery'].map(v=>'<button aria-pressed="'+(v===view)+'" class="'+(v===view?'on':'')+'">'+v+'</button>').join('')+'</nav><section id="feed"></section>'
  if($('select'))$('select').onchange=e=>{student=+e.target.value;show()}
  main.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.textContent;show()})
- if(d.alerts)preferences(student)
+ if(d.alerts)preferences(student,s.name)
  const feed=$('#feed')
  feed.innerHTML=view==='Credits'?'<h2>Class history</h2>':'<h2>Class photos</h2><small>Photos are available for 72 hours after class.</small>'
  let count=0
@@ -69,29 +69,58 @@ $('form').onsubmit=async e=>{
  await show()
  }catch{msg.textContent='Could not connect to LINE. Reopen Student Club from the Arcko chat.';retry()}})()
 
-function preferences(sid){
+const answered=new Set()
+function preferences(sid,name){
  const panel=document.createElement('details')
- panel.innerHTML='<summary>LINE notifications</summary><p>For this child only. <a href="https://line.me/R/ti/p/@554qdsmy">Add Arcko on LINE</a> first.</p><label><input type="checkbox"> Class reminders, new photos, low credits and personal updates</label><label><input type="checkbox"> Also receive offers and links</label><button class="on">Save preferences</button><small role="status"></small>'
+ panel.innerHTML='<summary>LINE notifications</summary><p>Get class reminders, photo alerts, low credit alerts and personal updates for <b></b> in Arcko’s LINE chat. You can change this anytime.</p><small>Already friends? You’re all set. Otherwise <a href="https://line.me/R/ti/p/@554qdsmy">add Arcko on LINE</a> first.</small><label><input type="checkbox"> Receive class and personal updates</label><label><input type="checkbox"> Also receive offers and links (optional)</label><button class="on">Save preferences</button><button style="margin-top:8px">Not now</button><small role="status"></small>'
+ panel.querySelector('b').textContent=name
  main.querySelector('nav').before(panel)
  const [enabled,offers]=panel.querySelectorAll('input')
+ const [save,skip]=panel.querySelectorAll('button')
+ const title=panel.querySelector('summary'),note=panel.querySelector('small[role]')
  for(const el of [enabled,offers]){
- el.style.cssText='width:20px;height:20px;min-height:0;vertical-align:middle;margin:10px 6px 10px 0'
- el.parentNode.style.display='block'
+   el.style.cssText='width:20px;height:20px;min-height:0;vertical-align:middle;margin:10px 6px 10px 0'
+   el.parentNode.style.display='block'
  }
- const save=panel.querySelector('button'),note=panel.querySelector('small')
- enabled.onchange=()=>{offers.disabled=!enabled.checked;if(!enabled.checked)offers.checked=false}
- async function sync(action){
- enabled.disabled=offers.disabled=save.disabled=true
- note.textContent=action==='clubOpt'?'Saving…':'Loading…'
- try{
- const d=await api({action,student:sid,enabled:enabled.checked,offers:offers.checked})
- if(typeof d.enabled!=='boolean')throw Error('Reopen Student Club.')
- enabled.checked=d.enabled;offers.checked=d.offers
- enabled.disabled=save.disabled=false;enabled.onchange()
- note.textContent=d.enabled?'LINE alerts on. You can turn them off here anytime.':'LINE alerts off.'
- }catch(e){note.textContent=e.message;panel.ontoggle=load}
+ let prompt=false,key,loaded=false
+ function remember(){
+   answered.add(key)
+   try{localStorage.setItem(key,'1')}catch{}
  }
- function load(){if(panel.open){panel.ontoggle=null;sync('clubPrefs')}}
- panel.ontoggle=load
- save.onclick=()=>sync('clubOpt')
+ function render(){
+   enabled.parentNode.hidden=prompt
+   enabled.parentNode.style.display=prompt?'none':'block'
+   skip.hidden=!prompt
+   save.textContent=prompt?'Allow LINE notifications':loaded?'Save preferences':'Try again'
+   enabled.disabled=offers.disabled=!loaded
+   offers.disabled=!loaded||(!prompt&&!enabled.checked)
+   save.disabled=skip.disabled=false
+ }
+ enabled.onchange=()=>{if(!enabled.checked)offers.checked=false;render()}
+ skip.onclick=()=>{
+   remember();title.textContent='LINE notifications · Off';prompt=false;offers.checked=false;panel.open=false
+   note.textContent='LINE alerts off.';render()
+ }
+ async function sync(write){
+   enabled.disabled=offers.disabled=save.disabled=skip.disabled=true
+   note.textContent=write?'Saving…':'Loading…'
+   try{
+     const d=await api(write?{action:'clubOpt',student:sid,enabled:prompt||enabled.checked,offers:offers.checked}:{action:'clubPrefs',student:sid})
+     if(typeof d.enabled!=='boolean')throw Error('Reopen Student Club.')
+     key='arcko:alerts:'+d.promptKey
+     loaded=true
+     enabled.checked=d.enabled;offers.checked=!!d.offers
+     if(write||d.enabled)remember()
+     let seen=answered.has(key)
+     try{seen=seen||!!localStorage.getItem(key)}catch{}
+     prompt=!seen&&!d.enabled&&!!d.promptKey
+     title.textContent=prompt?'Get updates on LINE?':'LINE notifications · '+(d.enabled?'On':'Off')
+     if(prompt)panel.open=true
+     note.textContent=prompt?'':d.enabled?'LINE alerts on. You can turn them off here anytime.':'LINE alerts off.'
+   }catch(e){note.textContent=e.message}
+   render()
+ }
+ save.onclick=()=>sync(loaded)
+ skip.hidden=true
+ sync(false)
 }
