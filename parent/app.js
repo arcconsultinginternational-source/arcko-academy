@@ -9,13 +9,30 @@ async function api(extra){
  if(!r.ok)throw Error(d.error)
  return d
 }
-async function show(code){
+async function show(code,choice){
  const gen=++generation
  main.replaceChildren();msg.textContent='Loading…';box.hidden=true
  try{
  const d=await api({code})
  if(gen!==generation)return
- box.hidden=false;msg.textContent=''
+ let initial
+ msg.textContent=''
+ if(code && choice && d.children.some(child=>child.id===d.sid)){
+   msg.textContent='Child linked. Checking LINE notifications…'
+   try{
+     if(!d.alerts)throw Error()
+     initial=await api(choice.enable
+       ?{action:'clubOpt',student:d.sid,enabled:true,offers:choice.offers}
+       :{action:'clubPrefs',student:d.sid})
+     if(typeof initial.enabled!=='boolean'||(choice.enable&&!initial.enabled))throw Error()
+     msg.textContent=initial.enabled?'Child linked. LINE notifications are on.':'Child linked. LINE notifications are off.'
+   }catch{
+     initial=undefined
+     msg.textContent='Child linked. We couldn’t confirm LINE notifications. Add Arcko on LINE, then check LINE notifications in Student Club. You don’t need another code.'
+   }
+   if(gen!==generation)return
+ }
+ box.hidden=false
  if(!d.children.length){
  student=undefined;box.open=true;$('summary').textContent='Link your child'
  $('h1').textContent='Welcome!';$('#sub').textContent='See your child’s class credits and latest creations.'
@@ -29,7 +46,7 @@ async function show(code){
  '<section class="balance"><div>Classes left<strong>'+(s.total-s.sessions_used)+'</strong><small>'+s.sessions_used+' of '+s.total+' used</small></div><div>Arcko Coins<strong>'+(s.coins||0)+'</strong></div></section><nav>'+['Credits','Gallery'].map(v=>'<button aria-pressed="'+(v===view)+'" class="'+(v===view?'on':'')+'">'+v+'</button>').join('')+'</nav><section id="feed"></section>'
  if($('select'))$('select').onchange=e=>{student=+e.target.value;show()}
  main.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{view=b.textContent;show()})
- if(d.alerts)preferences(student,s.name)
+ if(d.alerts)preferences(student,s.name,choice,initial)
  const feed=$('#feed')
  feed.innerHTML=view==='Credits'?'<h2>Class history</h2>':'<h2>Class photos</h2><small>Photos are available for 72 hours after class.</small>'
  let count=0
@@ -51,11 +68,23 @@ async function show(code){
  retry()
  }}
 function retry(){main.innerHTML='<button>Try again</button>';main.querySelector('button').onclick=()=>location.reload()}
-$('form').onsubmit=async e=>{
+const linkForm=box.querySelector('form')
+linkForm.querySelector('button').outerHTML=`
+ <p>Get class reminders, photo alerts, low credit alerts and personal updates for this child in Arcko’s LINE chat. You can turn them off anytime.</p>
+ <label style="display:flex;align-items:center;gap:10px;margin:14px 0"><input type="checkbox" id="linkOffers" style="width:20px;height:20px;min-height:0;margin:0;flex:none">Also receive offers and links (optional)</label>
+ <button type="submit" class="on" id="linkUpdates">Link child &amp; enable LINE notifications</button>
+ <button type="submit" style="margin-top:10px">Link without notifications</button>`
+let linking=false
+$('#code').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#linkUpdates').focus()}}
+linkForm.onsubmit=async e=>{
  e.preventDefault()
- const code=$('input').value.trim()
- if(!code)return
- $('input').value='';student=undefined;view='Credits';await show(code)
+ const code=$('#code').value.trim()
+ if(!code||linking)return
+ const enable=e.submitter===$('#linkUpdates')
+ const choice={enable,offers:enable&&$('#linkOffers').checked}
+ linking=true
+ linkForm.reset();student=undefined;view='Credits'
+ try{await show(code,choice)}finally{linking=false}
 }
 ;(async()=>{try{
  const {liffId}=await (await fetch('/api/family')).json()
@@ -70,7 +99,7 @@ $('form').onsubmit=async e=>{
  }catch{msg.textContent='Could not connect to LINE. Reopen Student Club from the Arcko chat.';retry()}})()
 
 const answered=new Set()
-function preferences(sid,name){
+function preferences(sid,name,choice,initial){
  const panel=document.createElement('details')
  panel.innerHTML='<summary>LINE notifications</summary><p>Get class reminders, photo alerts, low credit alerts and personal updates for <b></b> in Arcko’s LINE chat. You can change this anytime.</p><small>Already friends? You’re all set. Otherwise <a href="https://line.me/R/ti/p/@554qdsmy">add Arcko on LINE</a> first.</small><label><input type="checkbox"> Receive class and personal updates</label><label><input type="checkbox"> Also receive offers and links (optional)</label><button class="on">Save preferences</button><button style="margin-top:8px">Not now</button><small role="status"></small>'
  panel.querySelector('b').textContent=name
@@ -101,16 +130,16 @@ function preferences(sid,name){
    remember();title.textContent='LINE notifications · Off';prompt=false;offers.checked=false;panel.open=false
    note.textContent='LINE alerts off.';render()
  }
- async function sync(write){
+ async function sync(write,result){
    enabled.disabled=offers.disabled=save.disabled=skip.disabled=true
    note.textContent=write?'Saving…':'Loading…'
    try{
-     const d=await api(write?{action:'clubOpt',student:sid,enabled:prompt||enabled.checked,offers:offers.checked}:{action:'clubPrefs',student:sid})
+     const d=result||await api(write?{action:'clubOpt',student:sid,enabled:prompt||enabled.checked,offers:offers.checked}:{action:'clubPrefs',student:sid})
      if(typeof d.enabled!=='boolean')throw Error('Reopen Student Club.')
      key='arcko:alerts:'+d.promptKey
      loaded=true
      enabled.checked=d.enabled;offers.checked=!!d.offers
-     if(write||d.enabled)remember()
+     if(write||d.enabled||choice)remember()
      let seen=answered.has(key)
      try{seen=seen||!!localStorage.getItem(key)}catch{}
      prompt=!seen&&!d.enabled&&!!d.promptKey
@@ -122,5 +151,5 @@ function preferences(sid,name){
  }
  save.onclick=()=>sync(loaded)
  skip.hidden=true
- sync(false)
+ sync(false,initial)
 }
