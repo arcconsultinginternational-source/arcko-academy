@@ -1,0 +1,494 @@
+(function(){
+'use strict'
+function check(ok,message){if(!ok)throw Error(message)}
+const sum=(rows,k)=>rows.reduce((n,r)=>n+r[k],0)
+const day=n=>new Date(n*86400000).toISOString().slice(0,10)
+const num=d=>Date.parse(d)/86400000
+const today=()=>day(Math.floor((Date.now()+25200000)/86400000))
+function date(s,format){
+ s=String(s||'').trim()
+ if(/^\d{5}$/.test(s))s=day(+s-25569)
+ let m=s.match(/^(\d{4})[-/](\d\d?)[-/](\d\d?)$/)
+ if(!m){
+  const a=s.match(/^(\d\d?)[-/](\d\d?)[-/](\d{4})$/)
+  check(a&&format,'Use YYYY-MM-DD or choose the file’s day/month order.')
+  m=[0,a[3],a[format==='DMY'?2:1],a[format==='DMY'?1:2]]
+ }
+ const d=[m[1],m[2].padStart(2,'0'),m[3].padStart(2,'0')].join('-')
+ check(Number.isFinite(num(d))&&day(num(d))===d&&d>='2004-01-01'&&d<=today(),'Invalid or future date: '+d)
+ return d
+}
+function csv(raw){
+ const s=raw.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n')
+ const sep=[',',';','\t'].sort((a,b)=>s.split('\n',1)[0].split(b).length-s.split('\n',1)[0].split(a).length)[0]
+ const rows=[];let row=[],v='',q=false,closed=false
+ for(let i=0;i<=s.length;i++){
+  const c=s[i]??'\n'
+  if(q){if(c!=='"')v+=c;else if(s[i+1]==='"'){v+='"';i++}else{q=false;closed=true}}
+  else if(c===sep||c==='\n'){
+   row.push(v.trim());v='';closed=false
+   if(c==='\n'){if(row.some(Boolean))rows.push(row);row=[]}
+  }else if(c==='"'&&!v&&!closed)q=true
+  else {check(!closed&&c!=='"','Malformed quoted CSV. Export again.');v+=c}
+ }
+ check(!q,'Unclosed CSV quote.');return rows
+}
+const norm=s=>String(s??'').trim().toLowerCase().replace(/\s+/g,' ')
+function parse(rows,format,thb){
+ check(rows.length>1&&rows.length<=15001,'Use 1–15,000 ad rows per import.')
+ const h=Array.from(rows[0],norm)
+ function col(...names){
+  const ix=h.flatMap((n,i)=>names.includes(n)?[i]:[])
+  check(ix.length<2,'Duplicate column: '+names[0]);return ix[0]
+ }
+ const id=col('ad id','รหัสโฆษณา','ไอดีโฆษณา'),label=col('ad name','ชื่อโฆษณา'),campaign=col('campaign name','ชื่อแคมเปญ')
+ const daily=col('day','date','วัน','วันที่'),start=col('reporting starts','reporting start','เริ่มรายงาน','การรายงานเริ่มต้น','วันที่เริ่มรายงาน'),end=col('reporting ends','reporting end','สิ้นสุดรายงาน','การรายงานสิ้นสุด','วันที่สิ้นสุดรายงาน')
+ const cost=col('amount spent (thb)','amount spent','จำนวนเงินที่ใช้จ่ายไป (thb)','จำนวนเงินที่ใช้จ่าย (thb)','จำนวนเงินที่ใช้ไป (thb)','ยอดเงินที่ใช้จ่าย (thb)','spend (thb)'),currency=col('currency','account currency','สกุลเงิน')
+ const imp=col('impressions','อิมเพรสชัน','การแสดงผล'),click=col('link clicks','การคลิกลิงก์','คลิกลิงก์'),lead=col('leads','ลูกค้าเป้าหมาย','จำนวนลูกค้าเป้าหมาย')
+ check(id!=null&&cost!=null&&(daily!=null||start!=null&&end!=null),'Missing Ad ID, Amount spent (THB), or dates. Export at Ads level with Day or Reporting starts and Reporting ends.')
+ check(h[cost].includes('thb')||currency!=null||thb,'Confirm that the spend column is Thai baht.')
+ check(!h.some(n=>/^(age|gender|region|placement|country|publisher platform|device platform|platform|อายุ|เพศ|ตำแหน่งการจัดวาง)$/.test(n)),'Remove audience and placement breakdowns before importing.')
+ return rows.slice(1).map((row,i)=>{
+  try{
+   check(row.length<=h.length,'More fields than headings.')
+   const val=j=>String(row[j]??'').trim()
+   const ad=val(id).replace(/^'/,'')
+   check(/^[1-9]\d{0,29}$/.test(ad),'Missing or rounded Ad ID. Use the original CSV, without totals or scientific notation.')
+   check(currency==null||val(currency).toUpperCase()==='THB','Only THB reports are supported.')
+   const start_day=date(val(daily??start),format),end_day=daily!=null?start_day:date(val(end),format)
+   check(start_day<=end_day,'End precedes start.')
+   function metric(j,money=false){
+    let v=val(j)
+    if(!money&&(!v||/^(—|--?|\u2013)$/.test(v)))return null
+    if(money)v=v.replace(/^฿\s*/,'')
+    check(/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{1,2})?$/.test(v),'Invalid '+h[j]+'. Use a decimal point and no abbreviations.')
+    const n=Number(v.replaceAll(',',''))
+    check(n<=1e9&&(money||Number.isInteger(n)),'Check '+h[j]);return money?Math.round(n*100):n
+   }
+   const name=val(label)||ad,camp=val(campaign)
+   check(name.length<=300&&camp.length<=300,'Name over 300 characters.')
+   return {ad,label:name,campaign:camp,start_day,end_day,spend:metric(cost,true),impressions:metric(imp),clicks:metric(click),enquiries:metric(lead)}
+  }catch(e){throw Error('Row '+(i+2)+': '+e.message)}
+ })
+}
+
+function plan(old,rows){
+ const key=r=>[r.ad,r.start_day,r.end_day].join('/')
+ const index=new Map(old.map(r=>[key(r),r])),seen=new Set(),changes=[]
+ let updates=0
+ for(const r of rows){
+  const k=key(r),p=index.get(k)
+  check(!seen.has(k),'Duplicate ad and dates: '+k+'. Remove breakdowns or totals.')
+  seen.add(k)
+  if(p&&Object.keys(r).every(f=>r[f]===p[f]))continue
+  if(p)updates++
+  changes.push(r);index.set(k,r)
+ }
+ let prev
+ for(const r of [...index.values()].sort((a,b)=>a.ad.localeCompare(b.ad)||a.start_day.localeCompare(b.start_day))){
+  check(!prev||prev.ad!==r.ad||prev.end_day<r.start_day,'Overlapping reports for '+r.ad+' on '+r.start_day+'. Use the same date intervals or only new dates.')
+  prev=r
+ }
+ return {changes,updates}
+}
+async function readFile(f){
+ check(f&&f.size<=12000000,'Select a CSV or XLSX under 12 MB.')
+ const bytes=new Uint8Array(await f.arrayBuffer())
+ if(!/\.xlsx$/i.test(f.name)){
+  check(/\.(csv|txt|tsv)$/i.test(f.name),'Export as CSV or XLSX.')
+  return csv(new TextDecoder(bytes[0]===255?'utf-16le':'utf-8',{fatal:true}).decode(bytes))
+ }
+ const view=new DataView(bytes.buffer),u=i=>view.getUint16(i,true),n=i=>view.getUint32(i,true)
+ let pos=bytes.length-22
+ while(pos>=0&&n(pos)!==0x06054b50)pos--
+ check(pos>=0,'Invalid XLSX.')
+ const entries=new Map(),decode=b=>new TextDecoder().decode(b)
+ let z=n(pos+16),budget=30000000
+ for(let i=0;i<u(pos+10);i++){
+  check(n(z)===0x02014b50,'Invalid workbook directory.')
+  const path=decode(bytes.slice(z+46,z+46+u(z+28)))
+  entries.set(path,{offset:n(z+42),size:n(z+20),method:u(z+10)})
+  z+=46+u(z+28)+u(z+30)+u(z+32)
+ }
+ async function xml(path){
+  check(entries.has(path),'Use a standard workbook or save the report as CSV.')
+  const {offset:o,size,method}=entries.get(path),p=o+30+u(o+26)+u(o+28)
+  let stream=new Blob([bytes.slice(p,p+size)]).stream()
+  if(method===8)stream=stream.pipeThrough(new DecompressionStream('deflate-raw'))
+  const parts=[]
+  for await(const part of stream){budget-=part.length;check(budget>=0,'Workbook too large. Use CSV.');parts.push(part)}
+  const str=await new Blob(parts).text()
+  check(!/<!DOCTYPE/i.test(str),'Unsupported XML.')
+  const doc=new DOMParser().parseFromString(str,'application/xml')
+  check(!doc.querySelector('parsererror'),'Unreadable sheet.')
+  return doc
+ }
+ const strings=entries.has('xl/sharedStrings.xml')?[...(await xml('xl/sharedStrings.xml')).querySelectorAll('si')].map(el=>el.textContent):[]
+ const sheet=await xml('xl/worksheets/sheet1.xml')
+ check(!sheet.querySelector('f'),'Use an original Meta export without formulas.')
+ const rows=[]
+ for(const row of sheet.querySelectorAll('row')){
+  const a=[]
+  for(const cell of row.querySelectorAll('c')){
+   const j=[...cell.getAttribute('r').match(/^[A-Z]+/)[0]].reduce((v,x)=>v*26+x.charCodeAt(0)-64,0)-1
+   check(j<500,'Too many columns.')
+   const t=cell.getAttribute('t'),v=cell.querySelector('v')?.textContent??''
+   if((!t||t==='n')&&/^\d{16,}$/.test(v))throw Error('Excel can round long numbers. Use the original CSV or text IDs.')
+   a[j]=t==='s'?strings[+v]:t==='inlineStr'?cell.textContent:v
+  }
+  if(a.some(Boolean))rows.push(a)
+ }
+ return rows
+}
+
+function analyze(rows,people,invoices,from,to,target){
+ const inRange=d=>d>=from&&d<=to
+ const groups=new Map(),byStudent=new Map(),byDay=new Map()
+ let partial=0,paid=0,firsts=0,allSpend=0,linked=0,missing=0
+ for(const r of rows){
+  if(r.end_day<from||r.start_day>to)continue
+  if(!inRange(r.start_day)||!inRange(r.end_day)){partial++;continue}
+  if(!groups.has(r.ad))groups.set(r.ad,{...r,rows:[],leads:0,buyers:0,sales:0,booked:0,attended:0})
+  const g=groups.get(r.ad);g.rows.push(r);allSpend+=r.spend
+  if(r.start_day===r.end_day)byDay.set(r.start_day,(byDay.get(r.start_day)||0)+r.spend)
+ }
+ for(const i of invoices){
+  if(i.status!=='Paid'||!i.date)continue
+  const amount=Math.round(Number(i.amount)*100)
+  check(Number.isSafeInteger(amount),'Check CRM invoice amounts.')
+  if(inRange(i.date))paid+=amount
+  if(!byStudent.has(i.student))byStudent.set(i.student,[])
+  byStudent.get(i.student).push({date:i.date,amount})
+ }
+ for(const list of byStudent.values()){
+  list.sort((a,b)=>a.date.localeCompare(b.date))
+  if(inRange(list.find(x=>x.amount>0)?.date))firsts++
+ }
+ const counted=new Set()
+ for(const p of people){
+  if(!inRange(p.date))continue
+  const g=groups.get(p.ad)
+  if(!g||!g.rows.some(r=>p.date>=r.start_day&&p.date<=r.end_day)){if(p.ad)missing++;continue}
+  if(p.sid&&counted.has(p.sid))continue
+  counted.add(p.sid);linked++
+  if(p.lid){g.leads++;g.booked+=+p.booked;g.attended+=+p.attended}
+  const list=byStudent.get(p.sid)||[],first=list.find(x=>x.amount>0)
+  if(!first||first.date<p.date||num(first.date)-num(p.date)>=30)continue
+  g.buyers++;g.sales+=sum(list.filter(x=>x.date>=p.date&&num(x.date)-num(p.date)<30),'amount')
+ }
+ const ads=[...groups.values()]
+ for(const g of ads){
+  for(const k of ['spend','clicks','impressions','enquiries'])g[k]=g.rows.some(r=>r[k]==null)?null:sum(g.rows,k)
+  g.roas=g.spend?g.sales/g.spend:null;g.cac=g.buyers?g.spend/g.buyers:null
+  g.ctr=g.impressions&&g.clicks!=null?100*g.clicks/g.impressions:null
+  g.cpl=g.enquiries?g.spend/g.enquiries:null
+  const end=g.rows.reduce((d,r)=>d>r.end_day?d:r.end_day,'')
+  g.action=!g.spend?'Check zero spend':!g.buyers?'Check source links':g.buyers<5?'Small sample':num(today())-num(end)<29?'Wait for sales':!target?'Set a cost target':g.cac>target?'Review cost':g.roas<=1?'Review revenue':'Test a small increase'
+ }
+ ads.sort((a,b)=>(b.roas??-1)-(a.roas??-1)||b.sales-a.sales)
+ return {ads,partial,paid,firsts,allSpend,linked,missing,byDay,buyers:sum(ads,'buyers'),sales:sum(ads,'sales')}
+}
+if(typeof document==='undefined'){module.exports={parse,csv,plan,analyze,date};return}
+const base=operations
+navGroups[0][1].push(['Marketing','chart'])
+ADMIN_BLOCKED.push('Marketing')
+operations=function(){
+ if(page!=='Marketing')return base()
+ if(!allowed('Invoices & payments'))return ''
+ queueMicrotask(()=>{const root=document.getElementById('adsCoach');if(root)mount(root)})
+ return '<div id="adsCoach" aria-live="polite">Loading marketing data…</div>'
+}
+const original=convertLead
+convertLead=function(id){
+ const l=db.leads.find(x=>x.id===id)
+ if(!l)return
+ const before=new Set(db.students.map(s=>s.id)),old=linkedStudent(l)
+ original(id)
+ const s=old||db.students.find(x=>!before.has(x.id))
+ if(!s||db.leads.includes(l))return
+ const history=db.extras['Marketing origin']??=[]
+ if(!history.some(x=>x.name===String(s.id)))history.push({id:Date.now()+1000000,name:String(s.id),date:l.contactDay||today(),details:JSON.stringify([l.id,l.source||''])})
+}
+const cash=n=>n==null?'—':'฿'+(n/100).toLocaleString('en-US',{maximumFractionDigits:2})
+const ratio=n=>n==null?'—':n.toFixed(2)+'×'
+const pct=n=>n==null?'—':n.toFixed(2)+'%'
+
+const span=rows=>rows.reduce(([a,b],r)=>[r.start_day<a?r.start_day:a,r.end_day>b?r.end_day:b],['9999',''])
+const amount=k=>Number.isFinite(k)?k:'—'
+const options=items=>items.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join('')
+async function mount(root){
+ const bid=activeBranch,uid=me.id,branch=db.branchInfo?.name
+ const current=()=>root.isConnected&&activeBranch===bid&&me?.id===uid&&allowed('Invoices & payments')&&db.branchInfo?.id==bid
+ if(!current()){root.textContent='Refresh this branch before opening Marketing.';return}
+ const el=s=>root.querySelector(s)
+ async function read(t,fields,order){
+  const list=[]
+  for(let i=0;;i+=1000){
+   let q=sb.from(t).select(fields).eq('branch_id',bid)
+   for(const k of order)q=q.order(k)
+   const {data,error}=await q.range(i,i+999)
+   if(error)throw Error('Could not read '+t+'. Refresh and check branch access.')
+   list.push(...data);if(data.length<1000)return list
+  }
+ }
+ let rows,links,from,to,tab,model,people,report,filter='',search='',draft,busy=false,notice=''
+ const pref='coach:'+uid+':'+bid
+ let target=0
+ try{target=+localStorage.getItem(pref)||0}catch{}
+ async function refresh(range){
+  const results=await Promise.allSettled([read('marketing_ads','*',['start_day','ad','end_day']),read('marketing_matches','*',['record_key'])])
+  for(const r of results)if(r.status==='rejected')throw r.reason
+  if(!current())return
+  ;[rows,links]=results.map(r=>r.value)
+  const bounds=rows.length?span(rows):[day(num(today())-29),today()]
+  ;[from,to]=range||bounds
+  tab=rows.length?'Overview':'Import';filter='';draft=null
+  draw()
+ }
+ function contacts(){
+  const matches=new Map(links.map(m=>[m.record_key,m]))
+  
+  const origins=new Map(),trial=new Map()
+  for(const x of db.extras['Marketing origin']||[]){
+   try{const [id,source]=JSON.parse(x.details);origins.set(+x.name,{id,source,date:x.date})}catch{}
+  }
+  for(const l of db.lessons)for(const t of l.trials||[])if(t.leadId)trial.set(+t.leadId,trial.get(+t.leadId)||t.status==='Present')
+  const known=new Set(rows.map(r=>r.ad))
+  function person(name,sid,lid,source,d,sub){
+   const key=lid?'l'+lid:'s'+sid,m=matches.get(key)
+   const tag=String(source).trim().match(/^(?:meta:)?([1-9]\d{5,29})$/i)?.[1]
+   const ad=m?.ad||(known.has(tag)?tag:'')
+   return {key,name,sid,lid,sub,source,date:m?.contact_day||d,ad,manual:!!m,booked:trial.has(lid),attended:trial.get(lid)===true}
+  }
+  const out=db.leads.map(l=>person(l.child||l.name,null,l.id,l.source,l.contactDay,l.subject))
+  for(const s of db.students){
+   const x=origins.get(s.id)
+   out.push(person(s.name,s.id,x?.id,x?.source,x?.date,s.subject))
+  }
+  return out
+ }
+ function grid(head,body){
+  return '<div class="acscroll"><table><thead><tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+body.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+ }
+ function card(label,v,hint){return `<div class="acbox"><small>${label}</small><strong>${v}</strong><small>${hint}</small></div>`}
+ const titles=['Overview','Ad report','Daily activity','Match sales','Budget','Import']
+ function button(t,action,cls=''){return `<button class="${cls}" data-act="${action}">${esc(t)}</button>`}
+ function draw(){
+  if(!current())return
+  people=contacts()
+  report=filter?rows.filter(r=>r.campaign===filter):rows
+  model=analyze(report,people,db.invoices,from,to,target)
+  const campaigns=[...new Set(rows.map(r=>r.campaign).filter(Boolean))].sort()
+  root.innerHTML=style+`
+  <div class="acbar"><div><small>MARKETING &nbsp; / &nbsp; ${esc(branch)}</small><h1>Ads Coach</h1></div>${button('Import Meta report','Import','primary')}</div>
+  <div class="acbar links">${titles.map(t=>button(t,t,t===tab?'chosen':'')).join('')}</div>
+  <div id="acnotice" role="status">${esc(notice)}</div>
+  ${['Overview','Ad report','Daily activity','Budget'].includes(tab)?`
+   <form class="acbar" id="range"><label>From<input required type="date" name="from" value="${from}"></label><label>Through<input required type="date" name="to" max="${today()}" value="${to}"></label><label>Campaign<select name="campaign">${options([['','All campaigns'],...campaigns.map(c=>[c,c])])}</select></label>
+   <button class="chosen">Apply</button></form><div class="acbar links">${['7 days','30 days','Last month','All history','Export CSV'].map(x=>button(x,x)).join('')}</div>
+   ${model.partial?'<p class="warning">'+model.partial+' report rows cross these dates and were excluded. Choose All history for complete intervals. Recommendations paused.</p>':''}
+   ${!model.ads.length?'<p class="warning">No complete ad rows in this selection. Try All history or import a report.</p>':''}`:''}
+  <div id="content"></div>`
+  if(el('#range')){
+   el('#range').elements.campaign.value=filter
+   el('#range').onsubmit=e=>{e.preventDefault();const f=e.target.elements;if(f.from.value>f.to.value)return warn('Start must be before end.');from=f.from.value;to=f.to.value;filter=f.campaign.value;draw()}
+  }
+  el('#content').innerHTML=({'Overview':overview,'Daily activity':daily,'Ad report':ranking,'Budget':budget,'Match sales':match,'Import':upload})[tab]()
+  if(tab==='Match sales')setupMatch()
+  if(tab==='Import')setupImport()
+  if(tab==='Budget')setupBudget()
+ }
+ function warn(s){if(current()){el('#acnotice').textContent=s;el('#acnotice').scrollIntoView({block:'nearest'})}}
+ function advice(g){
+  if(g.action==='Test a small increase'&&g.buyers<10)return 'Verify more sales'
+  if(model.partial)return 'Expand dates'
+  if(!g.buyers&&g.clicks>=50&&g.enquiries===0)return 'Check form and tracking'
+  if(!g.buyers&&g.booked>=5&&g.attended*2<g.booked)return 'Review trial attendance'
+  return g.action
+ }
+ function overview(){
+  const m=model,local=d=>d>=from&&d<=to
+  const leads=people.filter(p=>p.lid&&local(p.date)),book=leads.filter(p=>p.booked)
+  const best=m.ads.find(g=>g.buyers&&g.spend)
+  const prior=analyze(report,people,db.invoices,day(2*num(from)-num(to)-1),day(num(from)-1),target)
+  const days=num(to)-num(from)+1,compare=prior.byDay.size===days&&m.byDay.size===days&&!m.partial&&!prior.partial&&prior.allSpend
+  const hint=compare?((m.allSpend/prior.allSpend-1)*100).toFixed(1)+'% vs previous '+days+' days':'Imported rows only'
+  return `<div class="acgrid">${card('Ad spend',cash(m.allSpend),hint)}
+  ${card('New paying students',m.buyers,'Linked to selected ads')}
+  ${card('Cost per new student',cash(m.buyers?m.allSpend/m.buyers:null),'Spend ÷ linked buyers')}
+  ${card('Linked revenue',cash(m.sales),'First 30 days')}
+  ${card('Revenue per ฿1',ratio(m.allSpend?m.sales/m.allSpend:null),'Revenue, not profit')}
+  ${card('Matched records',m.linked,'Leads or students')}</div>
+  <section class="acbox hero"><small>YOUR NEXT STEP</small>
+  <h2>${m.partial?'Expand the report dates':!m.ads.length?'Import your ad history':!best?'Match enquiries to ads':esc(best.label)+' · '+ratio(best.roas)}</h2>
+  <p>${m.partial?'Totals are incomplete.':!best?'Check your LINE conversations or lead records for the exact ad. Unmatched payments stay separate.': 'Highest observed linked revenue per baht, based on '+best.buyers+' new buyers. '+advice(best)+'. Check missing matches, margins and available seats before changing spend.'}</p>
+  ${button('Match sales','Match sales')} ${button('Compare ads','Ad report')}</section>
+  <h2>Whole branch · same dates</h2><p>All sources, including referrals and walk-ins. These are not ad conversions.</p>
+  <div class="acgrid">${card('Recorded enquiries',leads.length,'Bangkok contact date')}${card('Booked a trial',book.length,'From those enquiries')}${card('Attended a trial',book.filter(p=>p.attended).length,'Marked present')}${card('First paid invoice',m.firsts,'Unique students')}${card('All paid invoices',cash(m.paid),'By invoice date')}</div>
+  <p>Older converted leads may no longer exist. Trial outcomes include later lessons. Branch totals and linked revenue use different date windows.</p>
+  ${rules()}`
+ }
+ function daily(){
+  const records=new Map()
+  function at(d){
+   if(!records.has(d))records.set(d,{spend:model.byDay.get(d),leads:0,booked:0,attended:0,paid:0,buyers:0})
+   return records.get(d)
+  }
+  const inside=d=>d>=from&&d<=to
+  for(const d of model.byDay.keys())at(d)
+  for(const p of people)if(p.lid&&inside(p.date))at(p.date).leads++
+  for(const lesson of db.lessons)if(inside(lesson.date))for(const guest of lesson.trials||[]){
+   at(lesson.date).booked++;if(guest.status==='Present')at(lesson.date).attended++
+  }
+  const first=new Map()
+  for(const i of db.invoices)if(i.status==='Paid'&&i.date){
+   if(inside(i.date))at(i.date).paid+=Math.round(i.amount*100)
+   if(i.amount>0&&(!first.has(i.student)||i.date<first.get(i.student)))first.set(i.student,i.date)
+  }
+  for(const d of first.values())if(inside(d))at(d).buyers++
+  const periods=model.ads.some(g=>g.rows.some(r=>r.start_day!==r.end_day))
+  const lines=[...records.keys()].sort().reverse().map(d=>{
+   const v=at(d)
+   return [d,cash(v.spend),v.leads,v.booked,v.attended,v.buyers,cash(v.paid)]
+  })
+  return '<h2>Daily activity</h2><p>Selected ad spend alongside whole-branch CRM activity. Only dates with records are shown. A dash means no daily spend row. Trial counts are guest visits on lesson dates.</p>'+
+   (periods?'<p class="warning">Multi-day totals are excluded from this view. They cannot be divided accurately by day.</p>':'')+
+   grid(['Date','Daily spend','Enquiries','Trial places','Present','First buyers','Paid invoices'],lines)
+ }
+ function rules(){return `<details class="acbox"><summary>How to read these results</summary><p>We use a staff-confirmed ad and first contact date, or an exact Ad ID in the lead source. Dates, names and social channels alone never assign a sale. First positive paid invoice must fall on days 0–29 after contact. We include paid invoices within those 30 days, even after the report ends. Invoice date is not payment time. A returning student is not a new buyer.</p><p>Missing links understate returns. No linked sales does not prove failure. Fewer than 5 buyers is a small sample; recent reports may still convert. These are review rules, not statistical proof. Meta Leads can differ from CRM enquiries. A dash means unavailable.</p></details>`}
+ function ranking(){
+  return '<h2>Ads by linked return</h2><p>Compare only after confirming your sales. Scroll sideways for click and lead details.</p>'+grid(['Ad / campaign','Next step','Spend','New buyers','Cost / buyer','Linked revenue','Return','CRM leads','Trials attended / booked','Meta leads','Cost / Meta lead','Link clicks','Impressions','Click rate'],model.ads.map(g=>[
+   '<b>'+esc(g.label)+'</b><small>'+esc(g.campaign)+' · '+g.ad+'</small>',advice(g),cash(g.spend),g.buyers,cash(g.cac),cash(g.sales),ratio(g.roas),g.leads,g.attended+' / '+g.booked,amount(g.enquiries),cash(g.cpl),amount(g.clicks),amount(g.impressions),pct(g.ctr)]))+
+   '<p>Review high costs against your target. If clicks are high but leads are missing, test the form or LINE link. Check trial attendance before increasing spend.</p>'+rules()
+ }
+ function budget(){return `<form class="acbox" id="planner"><h2>Plan your next month</h2><p>Enter how much you can afford to spend to gain one new paying student. Use your margin after teaching and materials.</p>
+ <label>Target cost per student (฿)<input required type="number" min="1" name="goal" value="${target?target/100:''}"></label>
+ <label>Available seats to fill<input type="number" min="1" required name="seats"></label>
+ <label>Monthly budget (฿)<input required type="number" min="1" name="funds"></label>
+ <button class="primary">Calculate</button><p id="forecast"></p></form>`}
+ function setupBudget(){el('#planner').onsubmit=e=>{
+  e.preventDefault();const f=e.target.elements;target=+f.goal.value*100
+  try{localStorage.setItem(pref,target)}catch{}
+  const m=model,cost=m.allSpend/m.buyers
+  el('#forecast').textContent='Budget at your target: '+cash(target*f.seats.value)+'. '+(m.partial||!cost||m.buyers<5||m.ads.some(g=>g.action==='Wait for sales'||num(today())-num(span(g.rows)[1])<29)?'Too little mature data to project from ads.':'At the observed '+cash(cost)+' per linked buyer, this budget could fill about '+Math.min(+f.seats.value,Math.floor(f.funds.value*100/cost))+' seats if results repeat. Verify attribution first.')+' Target saved for this browser.'
+ }}
+ function match(){return `<section class="acbox"><h2>Which ad brought this family?</h2>
+ <p>Use a confirmed ad reference from a message, form or lead record. If you’re unsure, leave it unmatched. For a past enrolment, choose the student and enter the original enquiry date.</p>
+ <label>Find a lead or student<input id="finder" placeholder="Name or subject"></label><label>CRM record<select id="person"></select></label>
+ <p id="info"></p><form id="pair"><label>First contact date<input name="contact" type="date" max="${today()}" required></label><label>Ad running that day<select required name="ad"></select></label>
+ <button class="primary">Confirm match</button> <button type="button" id="unlink">Remove manual match</button></form></section>`}
+ function setupMatch(){
+  const f=el('#pair'),pick=el('#person'),d=f.elements.contact,ad=f.elements.ad
+  let person
+  function ads(){
+   const choices=new Map(rows.filter(r=>d.value>=r.start_day&&d.value<=r.end_day).map(r=>[r.ad,r.label+' · '+r.campaign+' · '+r.ad]))
+   ad.innerHTML=options([['',choices.size?'Choose an ad':'No imported ads for this date'],...choices])
+   if(person?.ad&&choices.has(person.ad))ad.value=person.ad
+  }
+  function choose(){
+   person=people.find(p=>p.key===pick.value);f.hidden=!person
+   el('#info').textContent=person?'Source: '+(person.source||'Unknown')+' · '+(person.ad?'Ad '+person.ad:'Unmatched'):'No records found.'
+   if(!person)return
+   if(person.sid){const first=db.invoices.filter(i=>i.student===person.sid&&i.status==='Paid'&&i.amount>0).map(i=>i.date).sort()[0];el('#info').textContent+=' · First paid invoice: '+(first||'None')}
+   d.value=person.date||'';el('#unlink').hidden=!person.manual;ads()
+  }
+  function list(){
+   pick.innerHTML=options(people.filter(p=>norm(p.name+' '+p.sub).includes(norm(el('#finder').value))).map(p=>[p.key,(p.sid?'Student':'Lead')+' · '+p.name+' · '+p.sub+' · '+p.key+(p.ad?' ✓':'')]))
+   choose()
+  }
+  el('#finder').oninput=list;pick.onchange=choose;d.onchange=ads;list()
+  function save(remove){
+   const key=person.key,contact_day=d.value,selected=ad.value
+   run(async()=>{
+    const q=sb.from('marketing_matches')
+    const {error}=await (remove?q.delete().eq('branch_id',bid).eq('record_key',key):q.upsert({branch_id:bid,record_key:key,contact_day,ad:selected},{onConflict:'branch_id,record_key'}))
+    check(!error,'Match not saved. Check branch access and ad dates.')
+    notice=remove?'Manual match removed.':'Match saved. Select the contact date range to see results.'
+    await refresh([from,to]);tab='Match sales';draw()
+   })
+  }
+  f.onsubmit=e=>{e.preventDefault();save(false)};el('#unlink').onclick=()=>save(true)
+ }
+ function upload(){return `<section class="acbox"><h2>Bring in a Meta Ads report</h2>
+ <p>1. In Ads Manager, choose <b>Ads</b>, select any past dates and filter to <b>${esc(branch)}</b> only. Use Bangkok time and THB.</p>
+ <p>2. Include Ad ID, Ad name, Campaign name, Amount spent (THB), Impressions, Link clicks and Leads. Choose Day for daily analysis, or Reporting starts and Reporting ends for totals. Remove summary rows and other breakdowns.</p>
+ <p>3. Export the original CSV (recommended) or XLSX, first sheet. Keep long IDs as text. Use English column names if a heading isn’t recognised.</p>
+ <form id="importForm"><label>Report<input type="file" name="file" required accept=".csv,.tsv,.txt,.xlsx"></label>
+ <label>Date format<select name="format"><option value="">YYYY-MM-DD / Excel dates</option><option value="DMY">Day / month / year</option><option value="MDY">Month / day / year</option></select></label>
+ <label><input type="checkbox" name="thb" required> I checked the branch, Bangkok dates and THB currency.</label>
+ <button class="primary">Preview report</button></form><div id="review"></div></section>
+ <h2>Saved history</h2><p>${rows.length?rows.length+' ad periods · '+span(rows).join(' to ')+' · '+cash(sum(rows,'spend')):'No imports yet.'} Exact dates and Ad IDs update existing figures. Other overlapping periods are blocked.</p>`}
+ function setupImport(){
+  const form=el('#importForm')
+  form.onchange=()=>{draft=null;el('#review').replaceChildren()}
+  form.onsubmit=e=>{
+   e.preventDefault();draft=null;el('#review').replaceChildren()
+   run(async()=>{
+    const f=form.elements
+    const data=parse(await readFile(f.file.files[0]),f.format.value,f.thb.checked)
+    const p=plan(rows,data)
+    if(!current())return
+    draft={...p,range:span(data)}
+    el('#review').innerHTML=`<h2>Review · ${esc(branch)}</h2><p>${draft.range.join(' to ')} · ${cash(sum(data,'spend'))} · ${new Set(data.map(r=>r.ad)).size} ads</p>
+    <p>${p.changes.length-p.updates} new · ${p.updates} replacements · ${data.length-p.changes.length} unchanged</p>
+    ${grid(['First rows','Ad ID','From','Through','Spend'],data.slice(0,5).map(r=>[esc(r.label),r.ad,r.start_day,r.end_day,cash(r.spend)]))}
+    ${p.changes.length?button('Save to '+branch+(p.updates?' & replace matching rows':''),'commit','primary'):'Already imported. No changes.'}`
+   })
+  }
+ }
+ async function run(fn){
+  if(busy||!current())return
+  busy=true;root.inert=true;el('#acnotice').textContent='Working…'
+  try{await fn();if(current()&&el('#acnotice').textContent==='Working…')el('#acnotice').textContent=''}
+  catch(e){warn(e.message||'Could not finish. Refresh and try again.')}
+  finally{busy=false;root.inert=false}
+ }
+ root.onclick=e=>{
+  const act=e.target.closest('[data-act]')?.dataset.act
+  if(!act||busy||!current())return
+  notice=''
+  if(act==='commit'&&draft){
+   run(async()=>{
+    const {changes,range}=draft
+    const {error}=await sb.from('marketing_ads').upsert(changes.map(r=>({...r,branch_id:bid})),{onConflict:'branch_id,ad,start_day,end_day'})
+    check(!error,'Could not confirm import. Refresh and preview again. Check overlapping dates and branch access.')
+    notice='Saved '+changes.length+' ad periods for '+branch+'. Showing the imported dates.'
+    await refresh(range)
+   });return
+  }
+  if(act==='Export CSV'){
+   downloadCsv('Arcko-ads-'+bid+'-'+from+'-'+to+'.csv',[['Branch','From','Through','Ad ID','Ad','Campaign','THB spend','New buyers','Linked THB','ROAS','Cost per buyer','Next action','Partial range'],...model.ads.map(g=>[branch,from,to,"'"+g.ad,g.label,g.campaign,g.spend/100,g.buyers,g.sales/100,g.roas,g.cac==null?'':g.cac/100,advice(g),model.partial?'Yes':'No'])]);return
+  }
+  if(titles.includes(act))tab=act
+  else if(act==='All history'){filter='';if(rows.length)[from,to]=span(rows)}
+  else if(act==='Last month'){to=day(num(today().slice(0,8)+'01')-1);from=to.slice(0,8)+'01'}
+  else{to=today();from=day(num(to)-parseInt(act)+1)}
+  draw()
+ }
+ try{await refresh()}catch(e){if(current())root.textContent=e.message}
+}
+const style=`<style>
+#adsCoach{color:#233d35;max-width:1180px;margin:auto;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
+#adsCoach .acbar{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:14px 0}
+#adsCoach .acbar:first-of-type{justify-content:space-between}
+#adsCoach .acgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(218px,100%),1fr));gap:12px}
+#adsCoach .acbox{padding:22px;background:white;border:1px solid #dfe9e3;border-radius:19px}
+#adsCoach .acbox strong{display:block;font:30px Jua,Arial;margin:7px 0}
+#adsCoach small{display:block;color:#526963;font:13px/1.5 Arial}
+#adsCoach .hero{background:#e9f5ff;border-color:#c9e2f6;margin:18px 0}
+#adsCoach h2{margin:14px 0 10px;font-size:22px}
+#adsCoach p{margin:10px 0 16px}
+#adsCoach label{display:block;margin:9px 0;font:14px Arial}
+#adsCoach .acbar label{flex:1 1 145px;min-width:0;margin:0}
+#adsCoach input:not([type=checkbox]),#adsCoach select{display:block;padding:12px;border:1px solid #cbdcd4;border-radius:10px;color:inherit;background:white;width:100%;min-width:0;margin-top:6px;font-size:16px}
+#adsCoach input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
+#adsCoach .chosen{background:#214938;color:white}
+#adsCoach button{min-height:42px}
+#adsCoach .links button{border-radius:22px}
+#adsCoach .acscroll{overflow:auto;background:white;border-radius:16px;margin:16px 0}
+#adsCoach td,#adsCoach th{white-space:nowrap;text-align:right;padding:14px}
+#adsCoach td:first-child,#adsCoach th:first-child{text-align:left;white-space:normal;min-width:180px;max-width:260px}
+#adsCoach .warning,#acnotice:not(:empty){padding:14px;background:#fff2d5;border-radius:12px;color:#704406;margin-bottom:12px}
+#adsCoach summary{cursor:pointer;font-weight:bold}
+</style>`
+})()
