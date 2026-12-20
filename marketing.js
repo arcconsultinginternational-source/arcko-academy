@@ -275,7 +275,7 @@ async function mount(root){
  const bid=activeBranch,uid=me.id,branch=db.branchInfo?.name
  const current=()=>root.isConnected&&activeBranch===bid&&me?.id===uid&&allowed('Invoices & payments')&&db.branchInfo?.id==bid
  if(!current()){root.textContent='Refresh this branch before opening Marketing.';return}
- const el=s=>root.querySelector(s)
+ const el=s=>root.querySelector(s);const tokens=new WeakMap()
  async function read(t,fields,order){
   const list=[]
   for(let i=0;;i+=1000){
@@ -327,7 +327,7 @@ async function mount(root){
  }
  function card(label,v,hint){return `<div class="acbox"><small>${label}</small><strong>${v}</strong><small>${hint}</small></div>`}
  const titles=['Overview','Ad report','Daily activity','Match sales','Budget','Import']
- function button(t,action,cls=''){return `<button class="${cls}" data-act="${action}">${esc(t)}</button>`}
+ function button(t,action,cls=''){return `<button type="button" class="${cls}" data-act="${action}">${esc(t)}</button>`}
  function draw(){
   if(!current())return
   people=contacts()
@@ -525,8 +525,8 @@ async function mount(root){
   if(current()){el('#br').textContent=result;el('#acnotice').textContent=result}
   window.alert(result)
  }
- function buildPanel(){return '<section class="acbox"><h2>Prepare paused Meta campaign</h2><p>Ploenchit · 1087082917115551. Creates three paused objects for you to edit in Ads Manager. Website traffic · link clicks · Thailand · adults 18+. Choose an existing website ad creative.</p><label>Temporary Meta token (ads_management)<input id="bt" autocomplete="off" type="password"></label>'+button('Check account and load creatives','bcheck')+'<p role="status" id="br">'+esc(previousCheck())+'</p><label>Creative<select id="bc"><option value="">Check account first</option></select></label><label>Campaign name<input id="bn" maxlength="120"></label><label>Daily budget in THB if you later activate<input id="bb" type="number" min="1" max="10000"></label>'+button('Create paused campaign, ad set and ad','bmake')+'</section>'}
- function upload(){return `${me.role==='owner'&&bid==3?buildPanel():''}${me.role==='owner'&&bid==3?'<section class="acbox"><h2>Meta · Ploenchit · read only</h2><p>Account 1087082917115551 · only use for Ploenchit campaigns. No publishing or budget changes. Use a temporary user token with ads_read only. The connector does not save it.</p><label>From<input id="ms" type="date" value="'+from+'"></label><label>Through<input id="mu" type="date" value="'+to+'"></label><label>Meta access token<input id="mt" type="password" autocomplete="off"></label>'+button('Preview Meta data','meta')+'</section>':''}<section class="acbox"><h2>Bring in a Meta Ads report</h2>
+ function buildPanel(){return '<section class="acbox"><h2>Prepare paused Meta campaign</h2><p>Ploenchit · 1087082917115551. Creates three paused objects for you to edit in Ads Manager. Website traffic · link clicks · Thailand · adults 18+. Choose an existing website ad creative.</p><label>Temporary Meta token (ads_management)<input id="bt" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Click here and paste Meta token"></label>'+button('Check account and load creatives','bcheck')+'<p role="status" id="br">'+esc(previousCheck())+'</p><label>Creative<select id="bc"><option value="">Check account first</option></select></label><label>Campaign name<input id="bn" maxlength="120"></label><label>Daily budget in THB if you later activate<input id="bb" type="number" min="1" max="10000"></label>'+button('Create paused campaign, ad set and ad','bmake')+'</section>'}
+ function upload(){return `${me.role==='owner'&&bid==3?buildPanel():''}${me.role==='owner'&&bid==3?'<section class="acbox"><h2>Meta · Ploenchit · read only</h2><p>Account 1087082917115551 · only use for Ploenchit campaigns. No publishing or budget changes. Use a temporary user token with ads_read only. The connector does not save it.</p><label>From<input id="ms" type="date" value="'+from+'"></label><label>Through<input id="mu" type="date" value="'+to+'"></label><label>Meta access token<input id="mt" type="text" readonly autocomplete="off" spellcheck="false" placeholder="Click here and paste Meta token"></label>'+button('Preview Meta data','meta')+'</section>':''}<section class="acbox"><h2>Bring in a Meta Ads report</h2>
  <p>1. In Ads Manager, choose <b>Ads</b>, select any past dates and filter to <b>${esc(branch)}</b> only. Use Bangkok time and THB.</p>
  <p>2. Include Ad ID, Ad name, Campaign name, Amount spent (THB), Impressions, Link clicks and Leads. Choose Day for daily analysis, or Reporting starts and Reporting ends for totals. Remove summary rows and other breakdowns.</p>
  <p>3. Export the original CSV (recommended) or XLSX, first sheet. Keep long IDs as text. Optional: Ad set name, Interests, Age range, Languages, Locations, Objective. Use English column names if a heading isn’t recognised.</p>
@@ -536,6 +536,9 @@ async function mount(root){
  <button class="primary">Preview report</button></form><div id="review"></div></section>
  <h2>Saved history</h2><p>${rows.length?rows.length+' ad periods · '+span(rows).join(' to ')+' · '+cash(sum(rows,'spend')):'No imports yet.'} Exact dates and Ad IDs update existing figures. Other overlapping periods are blocked.</p>`}
  function setupImport(){
+  for(const field of [el('#bt'),el('#mt')].filter(Boolean)){
+   field.onpaste=e=>{e.preventDefault();const t=e.clipboardData?.getData('text/plain')?.trim();if(!t)return;tokens.set(field,t);field.placeholder='Token received · ready to check'}
+  }
   const form=el('#importForm')
   form.onchange=()=>{draft=null;el('#review').replaceChildren()}
   form.onsubmit=e=>{
@@ -574,10 +577,10 @@ async function mount(root){
    run(async()=>{try{
     el('#br').textContent=prepare?'Preparing paused objects…':'Checking Meta account…';
     if(!prepare)el('#bc').innerHTML=options([['','Checking account…']]);
-    const token=el('#bt').value.trim()
+    const token=tokens.get(el('#bt'))||''
     const {data:{session}}=await Promise.race([sb.auth.getSession(),new Promise((_,reject)=>setTimeout(()=>reject(Error('CRM sign-in timed out. Sign in again.')),12000))])
     check(token&&session,'Enter the token and sign in as the owner.')
-    if(prepare)el('#bt').value=''
+    if(prepare){tokens.delete(el('#bt'));el('#bt').placeholder='Paste Meta token'}
     const r=await fetch('/api/meta-prepare',{signal:AbortSignal.timeout(prepare?60000:30000),method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({token,action:prepare?'prepare':'check',branch:bid,name,budget,creative})})
     const j=await r.json().catch(()=>({error:'CRM server returned HTTP '+r.status}));check(r.ok&&!j.error,j.error)
     if(!prepare){check(Array.isArray(j.creatives),'Unexpected Meta response.');showCheck('Account verified: Ploenchit 1087082917115551. '+j.creatives.length+' creatives loaded.')}
@@ -590,8 +593,8 @@ async function mount(root){
   if(act==='meta'){
    draft=null;el('#review').replaceChildren()
    run(async()=>{
-    const token=el('#mt').value.trim(),since=el('#ms').value,until=el('#mu').value
-    el('#mt').value=''
+    const token=tokens.get(el('#mt'))||'',since=el('#ms').value,until=el('#mu').value
+    tokens.delete(el('#mt'));el('#mt').placeholder='Paste Meta token'
     const {data:{session}}=await sb.auth.getSession()
     check(session&&token,'Sign in and supply a read-only token.')
     const r=await fetch('/api/meta-report',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({branch:bid,token,since,until})})
