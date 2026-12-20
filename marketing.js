@@ -516,7 +516,8 @@ async function mount(root){
   }
   f.onsubmit=e=>{e.preventDefault();save(false)};el('#unlink').onclick=()=>save(true)
  }
- function upload(){return `${me.role==='owner'&&bid==3?'<section class="acbox"><h2>Meta · Ploenchit · read only</h2><p>Account 1087082917115551 · only use for Ploenchit campaigns. No publishing or budget changes. Use a temporary user token with ads_read only. The connector does not save it.</p><label>From<input id="ms" type="date" value="'+from+'"></label><label>Through<input id="mu" type="date" value="'+to+'"></label><label>Meta access token<input id="mt" type="password" autocomplete="off"></label>'+button('Preview Meta data','meta')+'</section>':''}<section class="acbox"><h2>Bring in a Meta Ads report</h2>
+ function buildPanel(){return '<section class="acbox"><h2>Prepare paused Meta campaign</h2><p>Ploenchit · 1087082917115551. Creates three paused objects for you to edit in Ads Manager. Website traffic · link clicks · Thailand · adults 18+. Choose an existing website ad creative.</p><label>Temporary Meta token (ads_management)<input id="bt" autocomplete="off" type="password"></label>'+button('Check account and load creatives','bcheck')+'<label>Creative<select id="bc"><option value="">Check account first</option></select></label><label>Campaign name<input id="bn" maxlength="120"></label><label>Daily budget in THB if you later activate<input id="bb" type="number" min="1" max="10000"></label>'+button('Create paused campaign, ad set and ad','bmake')+'<p role="status" id="br"></p></section>'}
+ function upload(){return `${me.role==='owner'&&bid==3?buildPanel():''}${me.role==='owner'&&bid==3?'<section class="acbox"><h2>Meta · Ploenchit · read only</h2><p>Account 1087082917115551 · only use for Ploenchit campaigns. No publishing or budget changes. Use a temporary user token with ads_read only. The connector does not save it.</p><label>From<input id="ms" type="date" value="'+from+'"></label><label>Through<input id="mu" type="date" value="'+to+'"></label><label>Meta access token<input id="mt" type="password" autocomplete="off"></label>'+button('Preview Meta data','meta')+'</section>':''}<section class="acbox"><h2>Bring in a Meta Ads report</h2>
  <p>1. In Ads Manager, choose <b>Ads</b>, select any past dates and filter to <b>${esc(branch)}</b> only. Use Bangkok time and THB.</p>
  <p>2. Include Ad ID, Ad name, Campaign name, Amount spent (THB), Impressions, Link clicks and Leads. Choose Day for daily analysis, or Reporting starts and Reporting ends for totals. Remove summary rows and other breakdowns.</p>
  <p>3. Export the original CSV (recommended) or XLSX, first sheet. Keep long IDs as text. Optional: Ad set name, Interests, Age range, Languages, Locations, Objective. Use English column names if a heading isn’t recognised.</p>
@@ -557,6 +558,21 @@ async function mount(root){
   const act=e.target.closest('[data-act]')?.dataset.act
   if(!act||busy||!current())return
   notice=''
+  if(act==='bcheck'||act==='bmake'){
+   const prepare=act==='bmake',name=el('#bn').value.trim(),budget=Number(el('#bb').value),creative=el('#bc').value
+   if(prepare&&(!name||!creative||!Number.isInteger(budget)||budget<1||budget>10000))return warn('Select a creative and enter a campaign name and daily budget.')
+   if(prepare&&!confirm('Create PAUSED objects in Ploenchit: '+name+' · ฿'+budget+'/day if activated later · Thailand adults · creative '+creative+'?'))return
+   run(async()=>{
+    const token=el('#bt').value.trim()
+    const {data:{session}}=await sb.auth.getSession()
+    check(token&&session,'Enter the token and sign in as the owner.')
+    if(prepare)el('#bt').value=''
+    const r=await fetch('/api/meta-prepare',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({token,action:prepare?'prepare':'check',branch:bid,name,budget,creative})})
+    const j=await r.json();check(r.ok,j.error);if(!current())return
+    if(!prepare)el('#bc').innerHTML=options([['','Choose existing creative'],...j.creatives.map(x=>[x.id,(x.name||'Creative')+' · '+x.id])])
+    el('#br').textContent=prepare?'Created paused. Campaign, ad set, ad: '+j.created.join(' / '):'Account verified. Choose a creative.'
+   });return
+  }
   if(act==='meta'){
    draft=null;el('#review').replaceChildren()
    run(async()=>{
