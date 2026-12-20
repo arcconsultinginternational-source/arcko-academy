@@ -188,7 +188,37 @@ function analyze(rows,people,invoices,from,to,target){
  ads.sort((a,b)=>(b.roas??-1)-(a.roas??-1)||b.sales-a.sales)
  return {ads,partial,paid,firsts,allSpend,linked,missing,byDay,buyers:sum(ads,'buyers'),sales:sum(ads,'sales')}
 }
-if(typeof document==='undefined'){module.exports={parse,csv,plan,analyze,date};return}
+function coach(m){
+ const groups=new Map()
+ for(const a of m.ads){
+  if(!a.spend)continue
+  const names=new Set(a.rows.map(r=>r.campaign))
+  const name=names.size===1?a.rows[0].campaign:''
+  const key=name?'campaign:'+name:'ad:'+a.ad
+  if(!groups.has(key))groups.set(key,{name:name||'Unassigned ad '+a.ad,named:!!name,ads:[]})
+  groups.get(key).ads.push(a)
+ }
+ function stats(ads){
+  const rows=ads.flatMap(a=>a.rows),spend=sum(ads,'spend'),sales=sum(ads,'sales'),buyers=sum(ads,'buyers')
+  const leads=rows.reduce((n,r)=>n+(r.enquiries??0),0)
+  return {spend,sales,buyers,leads,missing:rows.some(r=>r.spend&&r.enquiries==null),mature:num(today())-num(rows.reduce((end,r)=>r.end_day>end?r.end_day:end,''))>=29,returnRate:sales/spend,cost:leads?spend/leads:null}
+ }
+ const list=[...groups.values()].map(c=>({...c,...stats(c.ads)}))
+ const mode=m.buyers?'sales':'leads'
+ const eligible=c=>mode==='sales'?c.mature&&c.buyers>=5:c.leads>=5
+ const score=c=>mode==='sales'?c.returnRate:c.leads/c.spend
+ const rank=(a,b)=>score(b)-score(a)||b.spend-a.spend
+ list.sort(rank)
+ const candidates=list.filter(c=>c.named&&eligible(c))
+ const best=m.partial?null:candidates[0]
+ const tied=best&&candidates.length>1&&Math.abs(score(best)-score(candidates[1]))<1e-10
+ for(const c of list){
+  const choices=c.ads.map(a=>({...stats([a]),label:a.label,ad:a.ad})).filter(a=>mode==='sales'?a.mature&&a.buyers>=3:a.leads>=3).sort(rank)
+  c.pick=choices.length&&(!choices[1]||score(choices[0])-score(choices[1])>1e-10)?choices[0]:null
+ }
+ return {list,mode,best:tied?null:best,tied,count:candidates.length}
+}
+if(typeof document==='undefined'){module.exports={coach,parse,csv,plan,analyze,date};return}
 const base=operations
 navGroups[0][1].push(['Marketing','chart'])
 ADMIN_BLOCKED.push('Marketing')
@@ -306,10 +336,31 @@ async function mount(root){
   if(!g.buyers&&g.booked>=5&&g.attended*2<g.booked)return 'Review trial attendance'
   return g.action
  }
+ function recommendations(m){
+  if(m.partial||!m.allSpend)return ''
+  const {list,mode,best,tied,count}=coach(m),sales=mode==='sales'
+  const title=tied?'Top campaigns are tied':!best?'No campaign pick yet':(count===1?'Only qualifying campaign: ':sales?'Best linked return: ':'Lowest cost per reported lead: ')+esc(best.name)
+  const reason=!best?(sales?'Check sales links and allow 30 days for new enquiries to convert.':'Check lead tracking or import more history.'):(sales?
+   best.buyers+' new paying students · '+cash(best.sales)+' linked revenue · '+ratio(best.returnRate)+' per baht spent. '+(best.returnRate<=1?'Review revenue before spending more.':!target?'Set a cost target in Budget.':best.spend/best.buyers>target?'Cost per student exceeds your target. Review before increasing spend.':best.buyers<10||count<2?'Collect more sales before increasing spend.':'Check margins and seats, then test a small increase.'):
+   best.leads+' reported leads from '+cash(best.spend)+' spend · '+cash(best.cost)+' per reported lead. No linked sales yet. Match sales before increasing spend.')
+  function pick(c){
+   const a=c.pick
+   return a?esc(a.label)+' <small>ID '+a.ad+' · '+(sales?a.buyers+' buyers · '+ratio(a.returnRate):a.leads+' leads · '+cash(a.cost)+' each')+'</small>':'No clear ad yet'
+  }
+  return `<section class="acbox hero"><small>${sales?'CONFIRMED CRM SALES':'EARLY SIGNAL · META LEADS'} · ${count} qualifying campaigns</small>
+  <h2>${title}</h2><p>${reason}</p>
+  ${best?'<p><b>Ad to review:</b> '+pick(best)+'</p>':''}
+  ${button('Match sales','Match sales')} ${button('Compare ads','Ad report')}</section>
+  <h2>Campaign comparison</h2>
+  <p>${sales?'Ranked by linked revenue per baht. Picks require 5 new buyers per campaign, 3 per ad and a complete 30-day sales window.':'Ranked by spend per reported lead. Picks require 5 leads per campaign and 3 per ad. Clicks and messages do not count as leads.'} Campaigns grouped by exact name. Only imported spend is included.</p>
+  ${grid(['Campaign','Spend','Reported leads','Cost / lead','New buyers','Linked return','Ad to review'],list.map(c=>[esc(c.name),cash(c.spend),c.leads||c.missing?((c.leads||'—')+(c.missing?' *':'')):0,cash(c.cost),c.buyers,c.buyers?ratio(c.returnRate):'—',pick(c)]))}
+  ${list.some(c=>c.missing)?'<p>* Some lead counts are missing. Costs include all spend, so rankings may change with complete data.</p>':''}
+  <p>These are observed results, not proof that an ad caused a sale. Check missing matches and compare similar goals before changing budgets.</p>`
+ }
  function overview(){
   const m=model,local=d=>d>=from&&d<=to
   const leads=people.filter(p=>p.lid&&local(p.date)),book=leads.filter(p=>p.booked)
-  const best=m.ads.find(g=>g.buyers&&g.spend)
+
   const prior=analyze(report,people,db.invoices,day(2*num(from)-num(to)-1),day(num(from)-1),target)
   const days=num(to)-num(from)+1,compare=prior.byDay.size===days&&m.byDay.size===days&&!m.partial&&!prior.partial&&prior.allSpend
   const hint=compare?((m.allSpend/prior.allSpend-1)*100).toFixed(1)+'% vs previous '+days+' days':'Imported rows only'
@@ -319,10 +370,7 @@ async function mount(root){
   ${card('Linked revenue',cash(m.sales),'First 30 days')}
   ${card('Revenue per ฿1',ratio(m.allSpend?m.sales/m.allSpend:null),'Revenue, not profit')}
   ${card('Matched records',m.linked,'Leads or students')}</div>
-  <section class="acbox hero"><small>YOUR NEXT STEP</small>
-  <h2>${m.partial?'Expand the report dates':!m.ads.length?'Import your ad history':!best?'Match enquiries to ads':esc(best.label)+' · '+ratio(best.roas)}</h2>
-  <p>${m.partial?'Totals are incomplete.':!best?'Check your LINE conversations or lead records for the exact ad. Unmatched payments stay separate.': 'Highest observed linked revenue per baht, based on '+best.buyers+' new buyers. '+advice(best)+'. Check missing matches, margins and available seats before changing spend.'}</p>
-  ${button('Match sales','Match sales')} ${button('Compare ads','Ad report')}</section>
+  ${recommendations(m)}
   <h2>Whole branch · same dates</h2><p>All sources, including referrals and walk-ins. These are not ad conversions.</p>
   <div class="acgrid">${card('Recorded enquiries',leads.length,'Bangkok contact date')}${card('Booked a trial',book.length,'From those enquiries')}${card('Attended a trial',book.filter(p=>p.attended).length,'Marked present')}${card('First paid invoice',m.firsts,'Unique students')}${card('All paid invoices',cash(m.paid),'By invoice date')}</div>
   <p>Older converted leads may no longer exist. Trial outcomes include later lessons. Branch totals and linked revenue use different date windows.</p>
