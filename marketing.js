@@ -286,15 +286,15 @@ async function mount(root){
    list.push(...data);if(data.length<1000)return list
   }
  }
- let rows,links,from,to,tab,model,people,report,filter='',search='',draft,busy=false,notice=''
+ let sources,rows,links,from,to,tab,model,people,report,filter='',search='',draft,busy=false,notice=''
  const pref='coach:'+uid+':'+bid
  let target=0
  try{target=+localStorage.getItem(pref)||0}catch{}
  async function refresh(range){
-  const results=await Promise.allSettled([read('marketing_ads','*',['start_day','ad','end_day']),read('marketing_matches','*',['record_key'])])
+  const results=await Promise.allSettled([read('marketing_ads','*',['start_day','ad','end_day']),read('marketing_matches','*',['record_key']),read('marketing_sources','student_id',['student_id'])])
   for(const r of results)if(r.status==='rejected')throw r.reason
   if(!current())return
-  ;[rows,links]=results.map(r=>r.value)
+  ;[rows,links,sources]=results.map(r=>r.value)
   const bounds=rows.length?span(rows):[day(num(today())-29),today()]
   ;[from,to]=range||bounds
   tab=rows.length?'Overview':'Import';filter='';draft=null
@@ -398,6 +398,16 @@ async function mount(root){
   const fields=[...new Set(g.rows.map(r=>Object.entries(r.setup||{}).map(([k,v])=>esc(k)+': '+esc(String(v))).join('<br>')).filter(Boolean))]
   return '<details><summary>Ad setup</summary>'+(fields.join('<hr>')||'No setup imported')+'<p>Missing fields are unknown. Add targeting notes for this ad (all dates).</p><button type="button" data-act="notes" data-ad="'+g.ad+'">Edit targeting notes</button></details>'
  }
+ function attribution(){
+  const ids=new Set(sources.map(s=>String(s.student_id)))
+  const exact=new Set(people.filter(p=>p.sid&&p.ad).map(p=>String(p.sid)))
+  const paid=new Map()
+  for(const i of db.invoices)if(i.student&&i.status==='Paid'&&i.amount>0&&i.date>=from&&i.date<=to){
+   const id=String(i.student);paid.set(id,(paid.get(id)||0)+Math.round(i.amount*100))
+  }
+  const meta=[...paid.keys()].filter(id=>ids.has(id)||exact.has(id))
+  return '<section class="acbox"><h2>Where paying students came from</h2><p>Whole branch · by paid invoice date, including repeat purchases. Independent of the campaign filter.</p><div class="acgrid">'+card('Meta ads · paying students',meta.length+' / '+paid.size,'Recorded sources only')+card('Meta student payments',meta.length?cash(meta.reduce((n,id)=>n+paid.get(id),0)):'—','Not campaign return')+card('Meta · ad unknown',meta.filter(id=>!exact.has(id)).length,'Source confirmed by staff')+'</div><p>'+ (paid.size-meta.length)+' paying students without a recorded Meta link. This does not mean they came from other channels.</p>'+button('Review sources','Match sales')+'</section>'
+ }
  function overview(){
   const m=model,local=d=>d>=from&&d<=to
   const leads=people.filter(p=>p.lid&&local(p.date)),book=leads.filter(p=>p.booked)
@@ -406,10 +416,10 @@ async function mount(root){
   const days=num(to)-num(from)+1,compare=prior.byDay.size===days&&m.byDay.size===days&&!m.partial&&!prior.partial&&prior.allSpend
   const hint=compare?((m.allSpend/prior.allSpend-1)*100).toFixed(1)+'% vs previous '+days+' days':'Imported rows only'
   return `<div class="acgrid">${card('Ad spend',cash(m.allSpend),hint)}
-  ${!m.linked?card('New paying students · branch',m.firsts,'All sources')+card('Paid invoices · branch',cash(m.paid),'All sources')+card('Matched records',0,'No ad attribution yet'):''}
-  ${m.linked?card('New paying students',m.buyers,'Linked to selected ads')+card('Cost per new student',cash(m.buyers?m.allSpend/m.buyers:null),'Spend ÷ linked buyers')+card('Linked revenue',cash(m.sales),'First 30 days')+card('Revenue per ฿1',ratio(m.allSpend?m.sales/m.allSpend:null),'Revenue, not profit')+card('Matched records',m.linked,'Leads or students'):''}</div>
-  ${!m.linked?'<section class="acbox"><b>Ad sales not yet matched</b><p>Cost per student, linked revenue and return are unknown. Choose a student, their first enquiry date and the confirmed ad.</p>'+button('Match sales','Match sales')+'</section>':''}
-  ${monthly()}
+  ${!m.linked?card('New paying students · branch',m.firsts,'All sources')+card('Paid invoices · branch',cash(m.paid),'All sources')+card('Exact ad matches',0,'No ad attribution yet'):''}
+  ${m.linked?card('New paying students',m.buyers,'Linked to selected ads')+card('Cost per new student',cash(m.buyers?m.allSpend/m.buyers:null),'Spend ÷ linked buyers')+card('Linked revenue',cash(m.sales),'First 30 days')+card('Revenue per ฿1',ratio(m.allSpend?m.sales/m.allSpend:null),'Revenue, not profit')+card('Exact ad matches',m.linked,'Leads or students'):''}</div>
+  ${!m.linked?'<section class="acbox"><b>No exact ad matches for these dates</b><p>Cost per student, linked revenue and return are unknown. Choose a student, their first enquiry date and the confirmed ad.</p>'+button('Match sales','Match sales')+'</section>':''}
+  ${attribution()}${monthly()}
   ${recommendations(m)}
   <h2>Whole branch · same dates</h2><p>All sources, including referrals and walk-ins. These are not ad conversions.</p>
   <div class="acgrid">${card('Recorded enquiries',leads.length,'Bangkok contact date')}${card('Booked a trial',book.length,'From those enquiries')}${card('Attended a trial',book.filter(p=>p.attended).length,'Marked present')}${card('First paid invoice',m.firsts,'Unique students')}${card('All paid invoices',cash(m.paid),'By invoice date')}</div>
@@ -463,7 +473,7 @@ async function mount(root){
  function match(){return `<section class="acbox"><h2>Which ad brought this family?</h2>
  <p>Use a confirmed ad reference from a message, form or lead record. If you’re unsure, leave it unmatched. For a past enrolment, choose the student and enter the original enquiry date.</p>
  <label>Find a lead or student<input id="finder" placeholder="Name or subject"></label><label>CRM record<select id="person"></select></label>
- <p id="info"></p><form id="pair"><label>First contact date<input name="contact" type="date" max="${today()}" required></label><label>Ad running that day<select required name="ad"></select></label>
+ <p id="info"></p><button type="button" id="markMeta" hidden></button><p>For students, confirm Facebook or Instagram advertising even without an ad ID. This records the source only. Use the form below for an exact match.</p><form id="pair"><label>First contact date<input name="contact" type="date" max="${today()}" required></label><label>Ad running that day<select required name="ad"></select></label>
  <button class="primary">Confirm match</button> <button type="button" id="unlink">Remove manual match</button></form></section>`}
  function setupMatch(){
   const f=el('#pair'),pick=el('#person'),d=f.elements.contact,ad=f.elements.ad
@@ -474,7 +484,16 @@ async function mount(root){
    if(person?.ad&&choices.has(person.ad))ad.value=person.ad
   }
   function choose(){
-   person=people.find(p=>p.key===pick.value);f.hidden=!person
+   person=people.find(p=>p.key===pick.value);
+   const mark=el('#markMeta'),sid=person?.sid,known=sources.some(s=>s.student_id==sid)
+   mark.hidden=!sid||(!known&&!!person.ad)
+   mark.textContent=known?'Remove Meta source tag':'Confirm Meta ads · exact ad unknown'
+   mark.onclick=()=>run(async()=>{
+    const q=sb.from('marketing_sources')
+    const {error}=await (known?q.delete().eq('branch_id',bid).eq('student_id',sid):q.insert({branch_id:bid,student_id:sid}))
+    check(!error,'Could not update source. Refresh and retry.')
+    sources=known?sources.filter(s=>s.student_id!=sid):sources.concat({student_id:sid});choose();el('#acnotice').textContent='Source updated.'
+   });f.hidden=!person
    el('#info').textContent=person?'Source: '+(person.source||'Unknown')+' · '+(person.ad?'Ad '+person.ad:'Unmatched'):'No records found.'
    if(!person)return
    if(person.sid){const first=db.invoices.filter(i=>i.student===person.sid&&i.status==='Paid'&&i.amount>0).map(i=>i.date).sort()[0];el('#info').textContent+=' · First paid invoice: '+(first||'None')}
@@ -497,7 +516,7 @@ async function mount(root){
   }
   f.onsubmit=e=>{e.preventDefault();save(false)};el('#unlink').onclick=()=>save(true)
  }
- function upload(){return `<section class="acbox"><h2>Bring in a Meta Ads report</h2>
+ function upload(){return `${me.role==='owner'&&bid==3?'<section class="acbox"><h2>Meta · Ploenchit · read only</h2><p>Account 1087082917115551 · only use for Ploenchit campaigns. No publishing or budget changes. Use a temporary user token with ads_read only. The connector does not save it.</p><label>From<input id="ms" type="date" value="'+from+'"></label><label>Through<input id="mu" type="date" value="'+to+'"></label><label>Meta access token<input id="mt" type="password" autocomplete="off"></label>'+button('Preview Meta data','meta')+'</section>':''}<section class="acbox"><h2>Bring in a Meta Ads report</h2>
  <p>1. In Ads Manager, choose <b>Ads</b>, select any past dates and filter to <b>${esc(branch)}</b> only. Use Bangkok time and THB.</p>
  <p>2. Include Ad ID, Ad name, Campaign name, Amount spent (THB), Impressions, Link clicks and Leads. Choose Day for daily analysis, or Reporting starts and Reporting ends for totals. Remove summary rows and other breakdowns.</p>
  <p>3. Export the original CSV (recommended) or XLSX, first sheet. Keep long IDs as text. Optional: Ad set name, Interests, Age range, Languages, Locations, Objective. Use English column names if a heading isn’t recognised.</p>
@@ -514,6 +533,11 @@ async function mount(root){
    run(async()=>{
     const f=form.elements
     const data=parse(await readFile(f.file.files[0]),f.format.value,f.thb.checked)
+    preview(data)
+   })
+  }
+ }
+ function preview(data){
     const p=plan(rows,data)
     if(!current())return
     draft={...p,range:span(data)}
@@ -521,8 +545,6 @@ async function mount(root){
     <p>${p.changes.length-p.updates} new · ${p.updates} replacements · ${data.length-p.changes.length} unchanged</p>
     ${grid(['First rows','Ad ID','From','Through','Spend'],data.slice(0,5).map(r=>[esc(r.label),r.ad,r.start_day,r.end_day,cash(r.spend)]))}
     ${p.changes.length?button('Save to '+branch+(p.updates?' & replace matching rows':''),'commit','primary'):'Already imported. No changes.'}`
-   })
-  }
  }
  async function run(fn){
   if(busy||!current())return
@@ -535,6 +557,18 @@ async function mount(root){
   const act=e.target.closest('[data-act]')?.dataset.act
   if(!act||busy||!current())return
   notice=''
+  if(act==='meta'){
+   draft=null;el('#review').replaceChildren()
+   run(async()=>{
+    const token=el('#mt').value.trim(),since=el('#ms').value,until=el('#mu').value
+    el('#mt').value=''
+    const {data:{session}}=await sb.auth.getSession()
+    check(session&&token,'Sign in and supply a read-only token.')
+    const r=await fetch('/api/meta-report',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({branch:bid,token,since,until})})
+    const j=await r.json();check(r.ok,j.error)
+    if(current())preview(parse([['Ad ID','Ad name','Ad set name','Campaign name','Amount spent (THB)','Impressions','Link clicks','Leads','Reporting starts','Reporting ends'],...j.rows],'',true))
+   });return
+  }
   if(act==='notes'){
    const ad=e.target.closest('[data-ad]').dataset.ad
    const list=rows.filter(r=>r.ad===ad)
