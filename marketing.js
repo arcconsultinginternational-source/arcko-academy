@@ -67,12 +67,31 @@ function parse(rows,format,thb){
    }
    const name=val(label)||ad,camp=val(campaign)
    check(name.length<=300&&camp.length<=300,'Name over 300 characters.')
-   return {ad,label:name,campaign:camp,start_day,end_day,spend:metric(cost,true),impressions:metric(imp),clicks:metric(click),enquiries:metric(lead)}
+   const setup={}
+   for(const k of ['Ad set name','Ad set ID','Interests','Languages','Locations','Age range','Age min','Age max','Gender targeting','Detailed targeting','Objective']){
+    const v=val(h.indexOf(norm(k)));if(v)setup[k]=v.slice(0,600)
+   }
+   return {...(Object.keys(setup).length?{setup}:{}),ad,label:name,campaign:camp,start_day,end_day,spend:metric(cost,true),impressions:metric(imp),clicks:metric(click),enquiries:metric(lead)}
   }catch(e){throw Error('Row '+(i+2)+': '+e.message)}
  })
 }
 
 function plan(old,rows){
+ const raw=new Map(), consumed=new Set(), detailed=[]
+ for(const r of rows)if(r.start_day===r.end_day){
+  if(!raw.has(r.ad))raw.set(r.ad,[])
+  raw.get(r.ad).push(r)
+ }
+ for(const p of old){
+  if(p.start_day===p.end_day)continue
+  const parts=(raw.get(p.ad)||[]).filter(r=>r.start_day>=p.start_day&&r.start_day<=p.end_day)
+  if(!parts.length)continue
+  check(new Set(parts.map(r=>r.start_day)).size===parts.length,'Duplicate daily rows.')
+  check(sum(parts,'spend')===p.spend,'Daily spend differs from saved total for ad '+p.ad+'. Include the full interval '+p.start_day+' to '+p.end_day+'.')
+  parts.forEach(r=>consumed.add(r))
+  detailed.push({...p,setup:{...parts[0].setup,...p.setup},days_spent:Object.fromEntries(parts.map(r=>[r.start_day,r.spend]))})
+ }
+ rows=rows.filter(r=>!consumed.has(r)).concat(detailed)
  const key=r=>[r.ad,r.start_day,r.end_day].join('/')
  const index=new Map(old.map(r=>[key(r),r])),seen=new Set(),changes=[]
  let updates=0
@@ -80,7 +99,12 @@ function plan(old,rows){
   const k=key(r),p=index.get(k)
   check(!seen.has(k),'Duplicate ad and dates: '+k+'. Remove breakdowns or totals.')
   seen.add(k)
-  if(p&&Object.keys(r).every(f=>r[f]===p[f]))continue
+  if(p){
+   r.setup={...p.setup,...r.setup}
+   if(!r.days_spent)r.days_spent=p.spend===r.spend?p.days_spent:null
+   if(Object.keys(r).every(f=>JSON.stringify(r[f]??null)===JSON.stringify(p[f]??null)))continue
+  }
+  r.setup=r.setup||{};r.days_spent=r.days_spent||null
   if(p)updates++
   changes.push(r);index.set(k,r)
  }
@@ -150,7 +174,8 @@ function analyze(rows,people,invoices,from,to,target){
   if(!inRange(r.start_day)||!inRange(r.end_day)){partial++;continue}
   if(!groups.has(r.ad))groups.set(r.ad,{...r,rows:[],leads:0,buyers:0,sales:0,booked:0,attended:0})
   const g=groups.get(r.ad);g.rows.push(r);allSpend+=r.spend
-  if(r.start_day===r.end_day)byDay.set(r.start_day,(byDay.get(r.start_day)||0)+r.spend)
+  if(r.days_spent)for(const [d,n] of Object.entries(r.days_spent))byDay.set(d,(byDay.get(d)||0)+n)
+  else if(r.start_day===r.end_day)byDay.set(r.start_day,(byDay.get(r.start_day)||0)+r.spend)
  }
  for(const i of invoices){
   if(i.status!=='Paid'||!i.date)continue
@@ -357,6 +382,22 @@ async function mount(root){
   ${list.some(c=>c.missing)?'<p>* Some lead counts are missing. Costs include all spend, so rankings may change with complete data.</p>':''}
   <p>These are observed results, not proof that an ad caused a sale. Check missing matches and compare similar goals before changing budgets.</p>`
  }
+ function monthly(){
+  const totals=new Map(),pending=new Map()
+  function add(map,k,n){map.set(k,(map.get(k)||0)+n)}
+  for(const r of report){
+   if(r.end_day<from||r.start_day>to)continue
+   if(r.days_spent){for(const [d,n] of Object.entries(r.days_spent))if(d>=from&&d<=to)add(totals,d.slice(0,7),n)}
+   else if(r.start_day>=from&&r.end_day<=to&&r.start_day.slice(0,7)===r.end_day.slice(0,7))add(totals,r.start_day.slice(0,7),r.spend)
+   else if(r.spend)add(pending,r.start_day+' – '+r.end_day,r.spend)
+  }
+  return '<h2>Monthly ad spend</h2>'+grid(['Month','Spend assigned to month'],[...totals].sort().map(([k,v])=>[k,cash(v)]))+
+   (pending.size?'<p class="warning">Incomplete months. These full report totals cannot be split by date: '+[...pending].map(([k,v])=>k+': '+cash(v)).join('; ')+'. Import the original periods with Breakdown → Day. Matching totals add daily detail without double counting.</p>':'<p>Imported dates only · selected campaigns</p>')
+ }
+ function setupView(g){
+  const fields=[...new Set(g.rows.map(r=>Object.entries(r.setup||{}).map(([k,v])=>esc(k)+': '+esc(String(v))).join('<br>')).filter(Boolean))]
+  return '<details><summary>Ad setup</summary>'+(fields.join('<hr>')||'No setup imported')+'<p>Missing fields are unknown. Add targeting notes for this ad (all dates).</p><button type="button" data-act="notes" data-ad="'+g.ad+'">Edit targeting notes</button></details>'
+ }
  function overview(){
   const m=model,local=d=>d>=from&&d<=to
   const leads=people.filter(p=>p.lid&&local(p.date)),book=leads.filter(p=>p.booked)
@@ -365,11 +406,10 @@ async function mount(root){
   const days=num(to)-num(from)+1,compare=prior.byDay.size===days&&m.byDay.size===days&&!m.partial&&!prior.partial&&prior.allSpend
   const hint=compare?((m.allSpend/prior.allSpend-1)*100).toFixed(1)+'% vs previous '+days+' days':'Imported rows only'
   return `<div class="acgrid">${card('Ad spend',cash(m.allSpend),hint)}
-  ${card('New paying students',m.buyers,'Linked to selected ads')}
-  ${card('Cost per new student',cash(m.buyers?m.allSpend/m.buyers:null),'Spend ÷ linked buyers')}
-  ${card('Linked revenue',cash(m.sales),'First 30 days')}
-  ${card('Revenue per ฿1',ratio(m.allSpend?m.sales/m.allSpend:null),'Revenue, not profit')}
-  ${card('Matched records',m.linked,'Leads or students')}</div>
+  ${!m.linked?card('New paying students · branch',m.firsts,'All sources')+card('Paid invoices · branch',cash(m.paid),'All sources')+card('Matched records',0,'No ad attribution yet'):''}
+  ${m.linked?card('New paying students',m.buyers,'Linked to selected ads')+card('Cost per new student',cash(m.buyers?m.allSpend/m.buyers:null),'Spend ÷ linked buyers')+card('Linked revenue',cash(m.sales),'First 30 days')+card('Revenue per ฿1',ratio(m.allSpend?m.sales/m.allSpend:null),'Revenue, not profit')+card('Matched records',m.linked,'Leads or students'):''}</div>
+  ${!m.linked?'<section class="acbox"><b>Ad sales not yet matched</b><p>Cost per student, linked revenue and return are unknown. Choose a student, their first enquiry date and the confirmed ad.</p>'+button('Match sales','Match sales')+'</section>':''}
+  ${monthly()}
   ${recommendations(m)}
   <h2>Whole branch · same dates</h2><p>All sources, including referrals and walk-ins. These are not ad conversions.</p>
   <div class="acgrid">${card('Recorded enquiries',leads.length,'Bangkok contact date')}${card('Booked a trial',book.length,'From those enquiries')}${card('Attended a trial',book.filter(p=>p.attended).length,'Marked present')}${card('First paid invoice',m.firsts,'Unique students')}${card('All paid invoices',cash(m.paid),'By invoice date')}</div>
@@ -406,7 +446,7 @@ async function mount(root){
  function rules(){return `<details class="acbox"><summary>How to read these results</summary><p>We use a staff-confirmed ad and first contact date, or an exact Ad ID in the lead source. Dates, names and social channels alone never assign a sale. First positive paid invoice must fall on days 0–29 after contact. We include paid invoices within those 30 days, even after the report ends. Invoice date is not payment time. A returning student is not a new buyer.</p><p>Missing links understate returns. No linked sales does not prove failure. Fewer than 5 buyers is a small sample; recent reports may still convert. These are review rules, not statistical proof. Meta Leads can differ from CRM enquiries. A dash means unavailable.</p></details>`}
  function ranking(){
   return '<h2>Ads by linked return</h2><p>Compare only after confirming your sales. Scroll sideways for click and lead details.</p>'+grid(['Ad / campaign','Next step','Spend','New buyers','Cost / buyer','Linked revenue','Return','CRM leads','Trials attended / booked','Meta leads','Cost / Meta lead','Link clicks','Impressions','Click rate'],model.ads.map(g=>[
-   '<b>'+esc(g.label)+'</b><small>'+esc(g.campaign)+' · '+g.ad+'</small>',advice(g),cash(g.spend),g.buyers,cash(g.cac),cash(g.sales),ratio(g.roas),g.leads,g.attended+' / '+g.booked,amount(g.enquiries),cash(g.cpl),amount(g.clicks),amount(g.impressions),pct(g.ctr)]))+
+   '<b>'+esc(g.label)+'</b><small>'+esc(g.campaign)+' · '+g.ad+'</small>'+setupView(g),advice(g),cash(g.spend),g.buyers,cash(g.cac),cash(g.sales),ratio(g.roas),g.leads,g.attended+' / '+g.booked,amount(g.enquiries),cash(g.cpl),amount(g.clicks),amount(g.impressions),pct(g.ctr)]))+
    '<p>Review high costs against your target. If clicks are high but leads are missing, test the form or LINE link. Check trial attendance before increasing spend.</p>'+rules()
  }
  function budget(){return `<form class="acbox" id="planner"><h2>Plan your next month</h2><p>Enter how much you can afford to spend to gain one new paying student. Use your margin after teaching and materials.</p>
@@ -460,7 +500,7 @@ async function mount(root){
  function upload(){return `<section class="acbox"><h2>Bring in a Meta Ads report</h2>
  <p>1. In Ads Manager, choose <b>Ads</b>, select any past dates and filter to <b>${esc(branch)}</b> only. Use Bangkok time and THB.</p>
  <p>2. Include Ad ID, Ad name, Campaign name, Amount spent (THB), Impressions, Link clicks and Leads. Choose Day for daily analysis, or Reporting starts and Reporting ends for totals. Remove summary rows and other breakdowns.</p>
- <p>3. Export the original CSV (recommended) or XLSX, first sheet. Keep long IDs as text. Use English column names if a heading isn’t recognised.</p>
+ <p>3. Export the original CSV (recommended) or XLSX, first sheet. Keep long IDs as text. Optional: Ad set name, Interests, Age range, Languages, Locations, Objective. Use English column names if a heading isn’t recognised.</p>
  <form id="importForm"><label>Report<input type="file" name="file" required accept=".csv,.tsv,.txt,.xlsx"></label>
  <label>Date format<select name="format"><option value="">YYYY-MM-DD / Excel dates</option><option value="DMY">Day / month / year</option><option value="MDY">Month / day / year</option></select></label>
  <label><input type="checkbox" name="thb" required> I checked the branch, Bangkok dates and THB currency.</label>
@@ -495,6 +535,17 @@ async function mount(root){
   const act=e.target.closest('[data-act]')?.dataset.act
   if(!act||busy||!current())return
   notice=''
+  if(act==='notes'){
+   const ad=e.target.closest('[data-ad]').dataset.ad
+   const list=rows.filter(r=>r.ad===ad)
+   const notes=prompt('Interests, age range, languages and locations · ad '+ad+' · all dates',list[0]?.setup?.Notes||'')
+   if(notes===null||!list.length)return
+   run(async()=>{
+    const {error}=await sb.from('marketing_ads').upsert(list.map(r=>({...r,setup:{...r.setup,Notes:notes.trim()}})),{onConflict:'branch_id,ad,start_day,end_day'})
+    check(!error,'Could not save targeting notes.')
+    list.forEach(r=>r.setup={...r.setup,Notes:notes.trim()});notice='Targeting notes saved.';draw()
+   });return
+  }
   if(act==='commit'&&draft){
    run(async()=>{
     const {changes,range}=draft
