@@ -326,7 +326,64 @@ async function mount(root){
   return '<div class="acscroll"><table><thead><tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+body.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
  }
  function card(label,v,hint){return `<div class="acbox"><small>${label}</small><strong>${v}</strong><small>${hint}</small></div>`}
- const titles=['Overview','Ad report','Daily activity','Match sales','Budget','Import']
+ function calendar(d){
+ const byDate=new Map(d.daily.map(x=>[x.date,x]))
+ d.daily=[]
+ for(let i=Date.parse(d.since);i<=Date.parse(d.until);i+=86400000){
+ const date=new Date(i).toISOString().slice(0,10)
+ d.daily.push(byDate.get(date)||{date,cost:0})
+ }
+ return d
+}
+ function paidView(data){
+ const {total:t,platforms,campaigns,months,daily}=data
+ const fmt=n=>Number(n).toLocaleString('en-US'), money=n=>'฿'+Number(n).toLocaleString('en-US',{maximumFractionDigits:2}),per=(n,d)=>d?money(n/d):'—',pct=(n,d)=>d?(100*n/d).toFixed(2)+'%':'—'
+ const metrics=r=>[money(r.cost),fmt(r.reach),fmt(r.impressions),fmt(r.clicks),pct(r.clicks,r.impressions),fmt(r.leads),per(r.cost,r.leads)]
+ const tile=(label,val)=>'<div><small>'+label+'</small><b>'+val+'</b></div>'
+ const table=(label,key,list)=>'<div class="scroll"><table><thead><tr>'+[label,'Spend','Reach','Views¹','All clicks','CTR','Leads','Cost / lead'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+list.map(r=>'<tr>'+[esc(r[key]),...metrics(r)].map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>'
+ const best=campaigns.filter(x=>x.leads>=5).sort((a,b)=>a.cost/a.leads-b.cost/b.leads)[0]
+ const peak=Math.max(1,...daily.map(x=>x.cost))
+ return `<section class="paid">
+ <div class="hero"><small>ARCKO &nbsp; / &nbsp; PAID SOCIAL &nbsp; · &nbsp; ${data.since} – ${data.until}</small>
+ <h2>${fmt(t.leads)} Meta leads</h2>${money(t.cost)} spent &nbsp; · &nbsp; ${per(t.cost,t.leads)} per lead &nbsp; · &nbsp; ${fmt(t.reach)} people reached</div>
+ <div class="tiles">${tile('Impressions',fmt(t.impressions))+tile('All clicks',fmt(t.clicks))+tile('Click rate',pct(t.clicks,t.impressions))+tile('Cost / click',per(t.cost,t.clicks))+tile('Cost / 1K views¹',per(t.cost*1000,t.impressions))}</div>
+ <div class="pair">${['facebook','instagram'].map((p,i)=>{
+ const r=platforms.find(x=>x.publisherPlatform===p)
+ return '<article style="--brand:'+(i?'#ce427a':'#1674dd')+'"><h3>'+ (i?'Instagram':'Facebook')+'</h3>'+(r?'<strong>'+money(r.cost)+'</strong> · '+pct(r.cost,t.cost)+' of spend<progress max="'+Math.max(1,t.cost)+'" value="'+r.cost+'"></progress><div class="tiles">'+tile('Reach',fmt(r.reach))+tile('Clicks',fmt(r.clicks))+tile('Leads',fmt(r.leads))+tile('Cost / lead',per(r.cost,r.leads))+'</div>':'No delivery reported')+'</article>'
+ }).join('')}</div>
+ <small>${platforms.filter(x=>!['facebook','instagram'].includes(x.publisherPlatform)).map(x=>esc(x.publisherPlatform)+': '+money(x.cost)).join(' · ')} &nbsp; Reach overlaps across platforms. ¹ Views = ad impressions.</small>
+ <article><h3>Daily spend · THB</h3><div class="bars">${daily.map(x=>'<span title="'+x.date+' · '+money(x.cost)+'" style="height:'+100*x.cost/peak+'%"></span>').join('')}</div><small>${data.since} → ${data.until} · Peak ${daily.length?money(Math.max(...daily.map(x=>x.cost))):'—'}</small></article>
+ <article><h3>Monthly spend</h3>${table('Month','month',months)}</article>
+ <article><h3>Campaign performance</h3>${best?'<p><b>'+esc(best.campaignName)+'</b> had the lowest cost per lead among campaigns with at least five leads ('+per(best.cost,best.leads)+'). Check paid enrolments before scaling.</p>':''}${table('Campaign','campaignName',campaigns.slice().sort((a,b)=>b.cost-a.cost))}</article>
+ <small>Meta leads are not confirmed students. Clicks include all ad interactions counted as clicks. Months cover selected dates only.</small></section>`
+}
+ let lastPaid
+ function social(){
+  return `<form id="socialForm" class="acbar"><label>From<input type="date" required name="since" value="${lastPaid?.since||day(num(today())-29)}"></label><label>Through<input type="date" required name="until" max="${today()}" value="${lastPaid?.until||today()}"></label><label>Meta token · ads_read only<input autocomplete="off" type="password" placeholder="Optional if configured" name="access"></label><button class="chosen">Refresh from Meta</button></form><div role="status" id="socialStatus"></div><div id="socialData">${lastPaid?paidView(lastPaid):''}</div>`
+ }
+ function setupSocial(){
+  const f=el('#socialForm'),msg=el('#socialStatus'),out=el('#socialData'),btn=f.querySelector('button')
+  f.onsubmit=async e=>{
+   e.preventDefault()
+   if(btn.disabled||!current())return
+   const {since,until,access}=f.elements
+   const body=JSON.stringify({branch:bid,dashboard:true,since:since.value,until:until.value,token:access.value.trim()})
+   access.value='';btn.disabled=true;msg.textContent='Loading Facebook and Instagram…'
+   try{
+    const {data:{session}}=await sb.auth.getSession()
+    if(!current()||!f.isConnected)return
+    const r=await fetch('/api/meta-report',{method:'POST',headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body,signal:AbortSignal.timeout(35000)})
+    const d=await r.json()
+    if(!current()||!f.isConnected)return
+    check(r.ok&&d.total,d.error||'Refresh unavailable.')
+    lastPaid=calendar(d);out.innerHTML=paidView(lastPaid)
+    msg.textContent='Updated '+new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok'})+' Bangkok'
+   }catch(err){msg.textContent=(lastPaid?'Showing previous results. ':'')+err.message}
+   finally{btn.disabled=false}
+  }
+  if(!lastPaid)f.requestSubmit()
+ }
+ const titles=[...(me.role==='owner'&&bid==3?['FB + IG']:[]),'Overview','Ad report','Daily activity','Match sales','Budget','Import']
  function button(t,action,cls=''){return `<button type="button" class="${cls}" data-act="${action}">${esc(t)}</button>`}
  function draw(){
   if(!current())return
@@ -348,7 +405,8 @@ async function mount(root){
    el('#range').elements.campaign.value=filter
    el('#range').onsubmit=e=>{e.preventDefault();const f=e.target.elements;if(f.from.value>f.to.value)return warn('Start must be before end.');from=f.from.value;to=f.to.value;filter=f.campaign.value;draw()}
   }
-  el('#content').innerHTML=({'Overview':overview,'Daily activity':daily,'Ad report':ranking,'Budget':budget,'Match sales':match,'Import':upload})[tab]()
+  el('#content').innerHTML=({'FB + IG':social,'Overview':overview,'Daily activity':daily,'Ad report':ranking,'Budget':budget,'Match sales':match,'Import':upload})[tab]()
+  if(tab==='FB + IG')setupSocial()
   if(tab==='Match sales')setupMatch()
   if(tab==='Import')setupImport()
   if(tab==='Budget')setupBudget()
@@ -633,7 +691,7 @@ async function mount(root){
  }
  try{await refresh()}catch(e){if(current())root.textContent=e.message}
 }
-const style=`<style>
+const style=`<style>.paid{background:#eff7fc;padding:clamp(10px,2vw,24px);border-radius:20px;color:#142e42;font:15px/1.55 Arial,sans-serif}.paid .hero{background:linear-gradient(115deg,#04649c,#159dd1);color:white;padding:25px;border-radius:17px}.paid .hero h2{font:bold 38px Arial;margin:12px 0;color:white}.paid .tiles,.paid .pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px;margin:14px 0}.paid .pair{grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr))}.paid article,.paid .tiles>div{background:white;border-radius:14px;padding:16px;min-width:0;box-shadow:0 4px 14px #145b8410}.paid article{margin:12px 0}.paid article .tiles>div{background:#f4f9fc;box-shadow:none}.paid h3{color:var(--brand,#142e42);margin:0 0 12px}.paid b,.paid strong{display:block;font-size:21px}.paid progress{display:block;width:100%;height:10px;accent-color:var(--brand)}.paid .scroll{overflow:auto}.paid table{width:100%;border-collapse:collapse}.paid td,.paid th{text-align:right;padding:12px;white-space:nowrap;border-bottom:1px solid #e3edf2}.paid td:first-child,.paid th:first-child{text-align:left}.paid .bars{display:flex;gap:3px;align-items:end;height:110px;border-bottom:1px solid #acbdcc}.paid .bars span{flex:1;background:#108ac2;border-radius:4px 4px 0 0}.paid .bars span:hover{background:#68b934}
 #adsCoach{color:#233d35;max-width:1180px;margin:auto;font-size:15px;line-height:1.55;overflow-wrap:anywhere}
 #adsCoach .acbar{display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:14px 0}
 #adsCoach .acbar:first-of-type{justify-content:space-between}
