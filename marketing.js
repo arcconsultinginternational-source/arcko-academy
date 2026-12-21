@@ -297,7 +297,7 @@ async function mount(root){
   ;[rows,links,sources]=results.map(r=>r.value)
   const bounds=rows.length?span(rows):[day(num(today())-29),today()]
   ;[from,to]=range||bounds
-  tab=rows.length?'Overview':'Import';filter='';draft=null
+  tab=!range&&titles.includes('FB + IG')?'FB + IG':rows.length?'Overview':'Import';filter='';draft=null
   draw()
  }
  function contacts(){
@@ -358,8 +358,16 @@ async function mount(root){
  <small>Meta leads are not confirmed students. Clicks include all ad interactions counted as clicks. Months cover selected dates only.</small></section>`
 }
  let lastPaid
+ function savedSocial(){
+  if(!rows.length)return '<p>No saved ad reports yet. Use Import Meta report or refresh from Meta above.</p>'
+  const [start,end]=span(rows)
+  const total=rows.reduce((acc,r)=>acc+r.spend,0)
+  return `<section class="paid"><div class="hero"><small>SAVED CRM REPORTS · ALL CAMPAIGNS · ${esc(start)} – ${esc(end)}</small><h2>${cash(total)} spent</h2>Refresh from Meta for separate Facebook and Instagram figures.</div>
+  <p>Saved results below cover ${esc(from)} – ${esc(to)}${filter?' · '+esc(filter):''}. Use Overview to change the saved report dates.</p>
+  ${monthly()}${recommendations(model)}</section>`
+ }
  function social(){
-  return `<form id="socialForm" class="acbar"><label>From<input type="date" required name="since" value="${lastPaid?.since||day(num(today())-29)}"></label><label>Through<input type="date" required name="until" max="${today()}" value="${lastPaid?.until||today()}"></label><label>Meta token · ads_read only<input autocomplete="off" type="password" placeholder="Optional if configured" name="access"></label><button class="chosen">Refresh from Meta</button></form><div role="status" id="socialStatus"></div><div id="socialData">${lastPaid?paidView(lastPaid):''}</div>`
+  return `<form id="socialForm" class="acbar"><label>From<input type="date" required name="since" value="${lastPaid?.since||day(num(today())-29)}"></label><label>Through<input type="date" required name="until" max="${today()}" value="${lastPaid?.until||today()}"></label><label>Meta token · ads_read only<input autocomplete="off" type="password" placeholder="Optional if configured" name="access"></label><button class="chosen">Refresh from Meta</button></form><div role="status" id="socialStatus"></div><div id="socialData">${lastPaid?paidView(lastPaid):savedSocial()}</div>`
  }
  function setupSocial(){
   const f=el('#socialForm'),msg=el('#socialStatus'),out=el('#socialData'),btn=f.querySelector('button')
@@ -378,7 +386,7 @@ async function mount(root){
     check(r.ok&&d.total,d.error||'Refresh unavailable.')
     lastPaid=calendar(d);out.innerHTML=paidView(lastPaid)
     msg.textContent='Updated '+new Date().toLocaleString('en-GB',{timeZone:'Asia/Bangkok'})+' Bangkok'
-   }catch(err){msg.textContent=(lastPaid?'Showing previous results. ':'')+err.message}
+   }catch(err){msg.textContent=(lastPaid?'Showing previous results. ':'Live refresh unavailable. ')+err.message}
    finally{btn.disabled=false}
   }
   if(!lastPaid)f.requestSubmit()
@@ -392,7 +400,7 @@ async function mount(root){
   model=analyze(report,people,db.invoices,from,to,target)
   const campaigns=[...new Set(rows.map(r=>r.campaign).filter(Boolean))].sort()
   root.innerHTML=style+`
-  <div class="acbar"><div><small>MARKETING &nbsp; / &nbsp; ${esc(branch)}</small><h1>Ads Coach</h1></div>${button('Import Meta report','Import','primary')}</div>
+  <div class="acbar"><div><small>MARKETING &nbsp; / &nbsp; ${esc(branch)}</small><h1>${tab==='FB + IG'?'Marketing Dashboard':'Ads Coach'}</h1></div>${button('Import Meta report','Import','primary')}</div>
   <div class="acbar links">${titles.map(t=>button(t,t,t===tab?'chosen':'')).join('')}</div>
   <div id="acnotice" role="status">${esc(notice)}</div>
   ${['Overview','Ad report','Daily activity','Budget'].includes(tab)?`
